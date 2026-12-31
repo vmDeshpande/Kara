@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose a focused improvement to Kara
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What concrete need should this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: Architecture, privacy, or compatibility considerations
+    validations:
+      required: false

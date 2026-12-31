@@ -1,0 +1,11 @@
+export { CapabilityRegistry } from "./capability-registry.js";
+export { PluginDependencyResolver } from "./dependency-resolver.js";
+export { PluginEventBus } from "./events.js";
+export { PluginLoader } from "./plugin-loader.js";
+export { PluginManager } from "./plugin-manager.js";
+export { PluginRegistry } from "./plugin-registry.js";
+export { AllowlistedPluginPermissionPolicy } from "./permissions.js";
+export { PluginValidator } from "./plugin-validator.js";
+export { canTransitionPluginLifecycle } from "./lifecycle.js";
+export type * from "./types.js";
+export type * from "./events.js";

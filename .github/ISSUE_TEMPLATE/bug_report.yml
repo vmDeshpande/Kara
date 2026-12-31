@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a reproducible Kara defect
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: For security-sensitive issues, do not file a public issue. Follow [SECURITY.md](../../SECURITY.md).
+  - type: input
+    id: component
+    attributes:
+      label: Component
+      description: Backend subsystem, desktop shell, or documentation area
+      placeholder: e.g. model scheduler
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Node.js, npm, operating system, and relevant provider/database setup
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: Include the smallest reproducible sequence.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or screenshots
+      description: Remove credentials, private conversation content, and personal data.
+    validations:
+      required: false

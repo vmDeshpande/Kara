@@ -1,0 +1,21 @@
+{
+  "name": "kara",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first, plugin-based personal AI assistant foundation",
+  "workspaces": [
+    "apps/desktop",
+    "backend"
+  ],
+  "scripts": {
+    "dev": "npm run dev:desktop",
+    "dev:backend": "npm run dev --workspace @kara/backend",
+    "dev:desktop": "npm run dev --workspace @kara/desktop",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
