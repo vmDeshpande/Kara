@@ -101,15 +101,13 @@ plugins/            Reserved bundled plugin category directories
 ### Install and verify
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/vmDeshpande/Kara
 cd Kara
 npm ci
 npm run typecheck
 npm test
 npm run build
 ```
-
-`<repository-url>` is intentionally left to the owner; this workspace has no Git remote or initialized repository. For a checkout without a lockfile, use `npm install` instead of `npm ci`.
 
 ### Development commands
 
