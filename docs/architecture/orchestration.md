@@ -12,7 +12,7 @@ Selection policy can be `preferences-first`, `capabilities-first`, or `priority-
 
 ## Request lifecycle
 
-The engine validates requests and configuration with Zod, routes, asks the scheduler to load the selected model, acquires a lease, and calls the provider. Provider-specific generation defaults are applied only when a request omits the corresponding option. The lease is released in a `finally` path after success, provider failure, timeout, or cancellation. A selected model is never used after its scheduler load fails.
+The engine validates requests and configuration with Zod, routes, asks the scheduler to load the selected model, acquires a lease, and calls the provider. The conversation engine supplies the persisted active model as a preference; the router can choose another eligible model when that preference is unavailable, inadmissible, or incapable. Provider-specific generation defaults are applied only when a request omits the corresponding option. The lease is released in a `finally` path after success, provider failure, timeout, or cancellation. A selected model is never used after its scheduler load fails.
 
 `execute()` returns the provider response with Kara's internal model ID. `stream()` yields provider chunks as they arrive and then a completion event. It does not buffer a stream into a single response. If a consumer stops early, the provider iterator is closed and the lease is released. A stream that ends without a completion marker is reported as malformed. Tool-call descriptors and deltas are passed through as data; this layer does not execute tools.
 

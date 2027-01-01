@@ -16,10 +16,12 @@ export interface WorkflowStep { readonly id: string; readonly toolName: string; 
 export interface Workflow { readonly id: string; readonly name: string; readonly status: "created" | "pending_approval" | "scheduled" | "running" | "waiting" | "completed" | "failed" | "cancelled"; readonly enabled: boolean; readonly timezone: string; readonly scheduledAt?: string; readonly nextRunAt?: string; readonly definition: { readonly name: string; readonly description?: string; readonly steps: readonly WorkflowStep[]; readonly schedule?: { readonly kind: "once" | "daily" | "weekly"; readonly at: string; readonly timezone: string; readonly weekday?: number; readonly endAt?: string; readonly enabled: boolean }; readonly maxDurationMs?: number; readonly timeoutMsPerStep?: number }; readonly currentStep: number; readonly createdAt: string; readonly updatedAt: string; readonly startedAt?: string; readonly completedAt?: string; readonly error?: { readonly code: string; readonly message: string } }
 export interface WorkflowExecution { readonly id: string; readonly workflowId: string; readonly status: "running" | "waiting" | "completed" | "failed" | "cancelled"; readonly currentStep: number; readonly startedAt: string; readonly completedAt?: string; readonly error?: { readonly code: string; readonly message: string }; readonly result?: Readonly<Record<string, unknown>>; readonly approvalRefs: readonly string[] }
 export interface WorkflowNotification { readonly id: string; readonly type: "reminder_due" | "workflow_started" | "workflow_completed" | "workflow_failed" | "approval_required"; readonly title: string; readonly message: string; readonly createdAt: string; readonly readAt?: string; readonly relatedId?: string }
+export interface WorkflowProposal { readonly id: string; readonly conversationId?: string; readonly kind: "create_reminder" | "create_workflow" | "edit_reminder" | "complete_reminder" | "delete_reminder" | "cancel_workflow" | "enable_workflow" | "disable_workflow"; readonly status: "pending" | "confirmed" | "rejected" | "expired"; readonly payload: Readonly<Record<string, unknown>>; readonly explanation: string; readonly expiresAt: string; readonly createdAt: string; readonly confirmedAt?: string; readonly artifactId?: string }
+export interface InterruptedWorkflow { readonly workflow: Workflow; readonly execution?: WorkflowExecution; readonly steps: readonly { readonly id: string; readonly stepId: string; readonly stepIndex: number; readonly toolName: string; readonly status: "pending" | "running" | "completed" | "failed" | "cancelled" | "uncertain"; readonly retryability: "safe" | "review" | "unsafe"; readonly approvalRef?: string; readonly error?: { readonly code: string; readonly message: string } }[] }
 
 export class ApiError extends Error { constructor(readonly code: string, message: string, readonly status: number) { super(message); this.name = "ApiError"; } }
 export class KaraApi {
-  constructor(readonly baseUrl = configuredBaseUrl(), private readonly fetcher: typeof fetch = fetch) {}
+  constructor(readonly baseUrl = configuredBaseUrl(), private readonly fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init)) {}
   health(): Promise<{ status: string; dependencies: { database: string; providersConfigured: number } }> { return this.get("/health"); }
   conversations(limit = 100, offset = 0): Promise<Page<Conversation>> { return this.get(`/conversations?limit=${limit}&offset=${offset}`); }
   conversation(id: string): Promise<Conversation> { return this.get(`/conversations/${encodeURIComponent(id)}`); }
@@ -28,6 +30,8 @@ export class KaraApi {
   messages(id: string, limit = 200, offset = 0): Promise<Page<Message>> { return this.get(`/conversations/${encodeURIComponent(id)}/messages?limit=${limit}&offset=${offset}`); }
   sendMessage(id: string, content: string): Promise<unknown> { return this.post(`/conversations/${encodeURIComponent(id)}/messages`, { content }); }
   models(): Promise<readonly Model[]> { return this.get("/models"); }
+  activeModel(): Promise<{ readonly modelId: string | null; readonly model: Model | null }> { return this.get("/models/active"); }
+  selectActiveModel(modelId: string): Promise<{ readonly modelId: string; readonly model: Model }> { return this.request("/models/active", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ modelId }) }); }
   screenCaptureStatus(): Promise<{ readonly enabled: boolean; readonly provider: string; readonly nativeWindowsSupported: boolean }> { return this.get("/screen-capture/status"); }
   screenDisplays(): Promise<{ readonly displays: readonly ScreenDisplay[] }> { return this.get("/screen-capture/displays"); }
   captureScreen(input: { readonly displayId?: string; readonly format?: "image/png" | "image/jpeg"; readonly maxDimension?: number; readonly quality?: number; readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } } = {}, signal?: AbortSignal): Promise<ScreenCaptureResult> {
@@ -55,6 +59,13 @@ export class KaraApi {
   workflowExecutions(id: string): Promise<{ readonly items: readonly WorkflowExecution[] }> { return this.get(`/workflows/${encodeURIComponent(id)}/executions`); }
   notifications(): Promise<{ readonly items: readonly WorkflowNotification[] }> { return this.get("/notifications"); }
   markNotificationRead(id: string): Promise<{ readonly read: boolean }> { return this.post(`/notifications/${encodeURIComponent(id)}/read`, {}); }
+  interpretWorkflowRequest(text: string, timezone: string, conversationId?: string): Promise<{ readonly intent: unknown; readonly proposal?: WorkflowProposal }> { return this.post("/workflow-authoring/interpret", { text, timezone, ...(conversationId ? { conversationId } : {}) }); }
+  workflowProposals(): Promise<{ readonly items: readonly WorkflowProposal[] }> { return this.get("/workflow-proposals"); }
+  confirmWorkflowProposal(id: string): Promise<unknown> { return this.post(`/workflow-proposals/${encodeURIComponent(id)}/confirm`, {}); }
+  rejectWorkflowProposal(id: string): Promise<WorkflowProposal> { return this.post(`/workflow-proposals/${encodeURIComponent(id)}/reject`, {}); }
+  interruptedWorkflows(): Promise<{ readonly items: readonly InterruptedWorkflow[] }> { return this.get("/workflows/interrupted"); }
+  acknowledgeInterruptedWorkflow(id: string): Promise<Workflow> { return this.post(`/workflows/${encodeURIComponent(id)}/acknowledge-interruption`, {}); }
+  rerunWorkflowSafely(id: string): Promise<WorkflowExecution> { return this.post(`/workflows/${encodeURIComponent(id)}/rerun-safe`, {}); }
   availableModels(): Promise<readonly (Model & { readonly available: true })[]> { return this.get("/models/available"); }
   tools(): Promise<readonly Tool[]> { return this.get("/tools"); }
   persona(): Promise<Persona> { return this.get("/persona"); }
@@ -76,7 +87,9 @@ export class KaraApi {
   private async request<T>(path: string, init: RequestInit): Promise<T> {
     let response: Response;
     try { response = await this.fetcher(`${this.baseUrl}/api/v1${path}`, init); }
-    catch { throw new ApiError("BACKEND_UNREACHABLE", "Kara could not reach the backend. Check that it is running.", 0); }
+    catch {
+      throw new ApiError("BACKEND_UNREACHABLE", "Kara could not reach the backend. Check that it is running.", 0);
+    }
     if (response.status === 204) return undefined as T;
     let envelope: ApiEnvelope<T> | ApiFailure;
     try { envelope = await response.json() as ApiEnvelope<T> | ApiFailure; }

@@ -27,6 +27,7 @@ This index groups setup, architecture, development, plugin, operational, and ref
 - [REST endpoint reference](architecture/api-reference.md)
 - [WebSocket streaming protocol](architecture/streaming-protocol.md)
 - [Vision and screen observation](architecture/vision.md)
+- [Integration and reliability](architecture/integration.md)
 - [Voice interface](architecture/voice.md)
 - [Personal assistant workflows](architecture/workflows.md)
 
@@ -38,12 +39,14 @@ This index groups setup, architecture, development, plugin, operational, and ref
 - [Error handling](development/error-handling.md)
 - [Configuration reference](development/configuration-reference.md)
 - [Development workflow](development/development-workflow.md)
+- [Kokoro benchmarks and verification](development/kokoro-benchmarks.md)
 
 ## Plugins
 
 - [Plugin overview](plugins/overview.md)
 - [Creating plugins](plugins/creating-plugins.md)
 - [Manifest reference](plugins/plugin-manifest.md)
+- [Tool development](plugins/tool-development.md)
 - [Model providers](plugins/model-providers.md)
 - [Permissions and security](plugins/permissions-security.md)
 
@@ -54,11 +57,12 @@ This index groups setup, architecture, development, plugin, operational, and ref
 - [Deployment and composition status](operations/deployment.md)
 - [Logging and diagnostics](operations/logging.md)
 - [Backups](operations/backups.md)
+- [Windows manual hardware verification](operations/windows-manual-verification.md)
 
 ## Reference
 
-- [Glossary](reference/glossary.md)
 - [Architecture decisions](reference/architecture-decisions.md)
+- [Glossary](reference/glossary.md)
 - [Limitations](reference/limitations.md)
 - [Roadmap](reference/roadmap.md)
 - [Backend API security](reference/api-security.md)

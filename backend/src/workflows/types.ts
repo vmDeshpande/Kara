@@ -78,6 +78,23 @@ export interface WorkflowExecution {
   readonly approvalRefs: readonly string[];
 }
 
+export type WorkflowStepStatus = "pending" | "running" | "completed" | "failed" | "cancelled" | "uncertain";
+export type WorkflowStepRetryability = "safe" | "review" | "unsafe";
+export interface WorkflowExecutionStep {
+  readonly id: string;
+  readonly executionId: string;
+  readonly stepId: string;
+  readonly stepIndex: number;
+  readonly toolName: string;
+  readonly status: WorkflowStepStatus;
+  readonly approvalRef?: string;
+  readonly outcome?: Readonly<Record<string, unknown>>;
+  readonly error?: { readonly code: string; readonly message: string };
+  readonly startedAt?: Date;
+  readonly completedAt?: Date;
+  readonly retryability: WorkflowStepRetryability;
+}
+
 export interface Notification {
   readonly id: string;
   readonly type: "reminder_due" | "workflow_started" | "workflow_completed" | "workflow_failed" | "approval_required";

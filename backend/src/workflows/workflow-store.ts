@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { KaraDatabase } from "../database/database.js";
 import type { Notification, Reminder, ReminderState, Workflow, WorkflowExecution, WorkflowStatus } from "./types.js";
+import type { WorkflowExecutionStep, WorkflowStepRetryability, WorkflowStepStatus } from "./types.js";
 
 export class WorkflowStore {
   constructor(private readonly database: KaraDatabase) {}
@@ -96,6 +97,38 @@ export class WorkflowStore {
     return (this.database.client.prepare("SELECT * FROM workflows WHERE status IN ('running','waiting','pending_approval')").all() as WorkflowRow[]).map(rowWorkflow);
   }
 
+  upsertExecutionStep(executionId: string, stepIndex: number, stepId: string, toolName: string, patch: Partial<Pick<WorkflowExecutionStep, "status" | "approvalRef" | "outcome" | "error" | "startedAt" | "completedAt" | "retryability">>, now = new Date()): WorkflowExecutionStep {
+    const existing = this.database.client.prepare("SELECT * FROM workflow_execution_steps WHERE execution_id=? AND step_index=?").get(executionId, stepIndex) as ExecutionStepRow | undefined;
+    const status = patch.status ?? existing?.status ?? "pending";
+    const retryability = patch.retryability ?? existing?.retryability ?? "review";
+    const record: WorkflowExecutionStep = {
+      id: existing?.id ?? randomUUID(),
+      executionId,
+      stepId,
+      stepIndex,
+      toolName,
+      status,
+      ...(patch.approvalRef !== undefined ? { approvalRef: patch.approvalRef } : existing?.approval_ref ? { approvalRef: existing.approval_ref } : {}),
+      ...(patch.outcome ?? (existing?.outcome ? JSON.parse(existing.outcome) : undefined) ? { outcome: patch.outcome ?? JSON.parse(existing?.outcome ?? "{}") as Readonly<Record<string, unknown>> } : {}),
+      ...(patch.error ?? (existing?.error ? JSON.parse(existing.error) : undefined) ? { error: patch.error ?? JSON.parse(existing?.error ?? "{}") as { code: string; message: string } } : {}),
+      ...(patch.startedAt ?? (existing?.started_at ? new Date(existing.started_at) : undefined) ? { startedAt: patch.startedAt ?? new Date(existing?.started_at ?? now.getTime()) } : {}),
+      ...(patch.completedAt ?? (existing?.completed_at ? new Date(existing.completed_at) : undefined) ? { completedAt: patch.completedAt ?? new Date(existing?.completed_at ?? now.getTime()) } : {}),
+      retryability,
+    };
+    if (existing) {
+      this.database.client.prepare("UPDATE workflow_execution_steps SET tool_name=?,status=?,approval_ref=?,outcome=?,error=?,started_at=?,completed_at=?,retryability=? WHERE id=?")
+        .run(toolName, record.status, record.approvalRef ?? null, record.outcome ? JSON.stringify(record.outcome) : null, record.error ? JSON.stringify(record.error) : null, record.startedAt?.getTime() ?? null, record.completedAt?.getTime() ?? null, record.retryability, record.id);
+    } else {
+      this.database.client.prepare("INSERT INTO workflow_execution_steps(id,execution_id,step_id,step_index,tool_name,status,approval_ref,outcome,error,started_at,completed_at,retryability) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+        .run(record.id, executionId, stepId, stepIndex, toolName, record.status, record.approvalRef ?? null, record.outcome ? JSON.stringify(record.outcome) : null, record.error ? JSON.stringify(record.error) : null, record.startedAt?.getTime() ?? null, record.completedAt?.getTime() ?? null, record.retryability);
+    }
+    return record;
+  }
+
+  listExecutionSteps(executionId: string): readonly WorkflowExecutionStep[] {
+    return (this.database.client.prepare("SELECT * FROM workflow_execution_steps WHERE execution_id=? ORDER BY step_index ASC").all(executionId) as ExecutionStepRow[]).map(rowExecutionStep);
+  }
+
   createNotification(input: Omit<Notification, "id" | "createdAt">): Notification {
     const notification: Notification = { ...input, id: randomUUID(), createdAt: new Date() };
     this.database.client.prepare("INSERT INTO workflow_notifications(id,type,title,message,created_at,read_at,related_id,metadata) VALUES (?,?,?,?,?,?,?,?)")
@@ -114,8 +147,25 @@ interface ReminderRow { id: string; title: string; due_at: number; timezone: str
 interface WorkflowRow { id: string; name: string; status: WorkflowStatus; enabled: number; timezone: string; scheduled_at: number | null; next_run_at: number | null; schedule: string | null; definition: string; current_step: number; created_at: number; updated_at: number; started_at: number | null; completed_at: number | null; error: string | null; conversation_id: string | null }
 interface ExecutionRow { id: string; workflow_id: string; status: WorkflowExecution["status"]; current_step: number; started_at: number; completed_at: number | null; error: string | null; result: string | null; approval_refs: string }
 interface NotificationRow { id: string; type: Notification["type"]; title: string; message: string; created_at: number; read_at: number | null; related_id: string | null; metadata: string | null }
+interface ExecutionStepRow { id: string; execution_id: string; step_id: string; step_index: number; tool_name: string; status: WorkflowStepStatus; approval_ref: string | null; outcome: string | null; error: string | null; started_at: number | null; completed_at: number | null; retryability: WorkflowStepRetryability }
 
 function rowReminder(row: ReminderRow): Reminder { return { id: row.id, title: row.title, dueAt: new Date(row.due_at), timezone: row.timezone, recurrence: row.recurrence, ...(row.recurrence_weekday === null ? {} : { recurrenceWeekday: row.recurrence_weekday }), state: row.state, ...(row.next_run_at === null ? {} : { nextRunAt: new Date(row.next_run_at) }), ...(row.last_delivered_at === null ? {} : { lastDeliveredAt: new Date(row.last_delivered_at) }), createdAt: new Date(row.created_at), updatedAt: new Date(row.updated_at), ...(row.completed_at === null ? {} : { completedAt: new Date(row.completed_at) }), ...(row.metadata ? { metadata: JSON.parse(row.metadata) as Readonly<Record<string, string | number | boolean>> } : {}) }; }
 function rowWorkflow(row: WorkflowRow): Workflow { return { id: row.id, name: row.name, status: row.status, enabled: row.enabled === 1, timezone: row.timezone, ...(row.scheduled_at === null ? {} : { scheduledAt: new Date(row.scheduled_at) }), ...(row.next_run_at === null ? {} : { nextRunAt: new Date(row.next_run_at) }), definition: JSON.parse(row.definition) as import("./types.js").WorkflowDefinition, currentStep: row.current_step, createdAt: new Date(row.created_at), updatedAt: new Date(row.updated_at), ...(row.started_at === null ? {} : { startedAt: new Date(row.started_at) }), ...(row.completed_at === null ? {} : { completedAt: new Date(row.completed_at) }), ...(row.error ? { error: JSON.parse(row.error) as { code: string; message: string } } : {}), ...(row.conversation_id === null ? {} : { conversationId: row.conversation_id }) }; }
 function rowExecution(row: ExecutionRow): WorkflowExecution { return { id: row.id, workflowId: row.workflow_id, status: row.status, currentStep: row.current_step, startedAt: new Date(row.started_at), ...(row.completed_at === null ? {} : { completedAt: new Date(row.completed_at) }), ...(row.error ? { error: JSON.parse(row.error) as { code: string; message: string } } : {}), ...(row.result ? { result: JSON.parse(row.result) as Readonly<Record<string, unknown>> } : {}), approvalRefs: JSON.parse(row.approval_refs) as readonly string[] }; }
 function rowNotification(row: NotificationRow): Notification { return { id: row.id, type: row.type, title: row.title, message: row.message, createdAt: new Date(row.created_at), ...(row.read_at === null ? {} : { readAt: new Date(row.read_at) }), ...(row.related_id === null ? {} : { relatedId: row.related_id }), ...(row.metadata ? { metadata: JSON.parse(row.metadata) as Readonly<Record<string, string | number | boolean>> } : {}) }; }
+function rowExecutionStep(row: ExecutionStepRow): WorkflowExecutionStep {
+  return {
+    id: row.id,
+    executionId: row.execution_id,
+    stepId: row.step_id,
+    stepIndex: row.step_index,
+    toolName: row.tool_name,
+    status: row.status,
+    ...(row.approval_ref === null ? {} : { approvalRef: row.approval_ref }),
+    ...(row.outcome === null ? {} : { outcome: JSON.parse(row.outcome) as Readonly<Record<string, unknown>> }),
+    ...(row.error === null ? {} : { error: JSON.parse(row.error) as { code: string; message: string } }),
+    ...(row.started_at === null ? {} : { startedAt: new Date(row.started_at) }),
+    ...(row.completed_at === null ? {} : { completedAt: new Date(row.completed_at) }),
+    retryability: row.retryability,
+  };
+}

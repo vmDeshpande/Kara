@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement } from "react";
+import { act, createElement, StrictMode } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
 import { ApiError, KaraApi, type Memory } from "../src/api/client";
 import { App, confirmMemoryDeletion, MemoryEditor, MemoryView } from "../src/App";
 import { ConversationStreamClient, parseEvent } from "../src/websocket/stream-client";
 import type { StreamSocket } from "../src/websocket/stream-client";
 import { DesktopVoiceSessionManager } from "../src/voice/voice-session-manager";
+import { BackendInitializationCoordinator, composerReady } from "../src/services/backend-initialization";
 
 test("application renders the Kara conversation shell and accessible primary controls", () => {
   const markup = renderToStaticMarkup(createElement(App));
@@ -15,6 +18,150 @@ test("application renders the Kara conversation shell and accessible primary con
   assert.match(markup, /aria-label="Workspace"/);
   assert.match(markup, /aria-label="Message Kara"/);
   assert.match(markup, /A little more room/);
+});
+
+test("App completes REST initialization and enables the composer under React StrictMode", async () => {
+  const dom = new JSDOM("<!doctype html><html><body><div id=\"root\"></div></body></html>", { url: "http://127.0.0.1:5173/" });
+  const originals = new Map<string, PropertyDescriptor | undefined>();
+  const installGlobal = (key: string, value: unknown) => {
+    originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  };
+  const requests: string[] = [];
+  let fetchReceiverIsGlobal = true;
+  const conversation = {
+    id: "conversation-1",
+    createdAt: "2027-01-01T00:00:00.000Z",
+    lastActivityAt: "2027-01-01T00:00:00.000Z",
+    status: "active" as const,
+    personaRevision: 1,
+    settings: {},
+  };
+  const mockFetch: typeof fetch = function (this: unknown, input, init) {
+    fetchReceiverIsGlobal &&= this === globalThis;
+    const url = new URL(String(input));
+    requests.push(url.pathname);
+    let data: unknown;
+    if (url.pathname.endsWith("/health")) data = { status: "healthy", dependencies: { database: "ready", providersConfigured: 1 } };
+    else if (url.pathname.endsWith("/tools") || url.pathname.endsWith("/approvals")) data = [];
+    else if (url.pathname.endsWith("/conversations")) data = { items: [conversation], total: 1, limit: 100, offset: 0 };
+    else if (url.pathname.endsWith("/messages")) data = { items: [], total: 0, limit: 200, offset: 0 };
+    else throw new Error(`Unexpected REST request: ${init?.method ?? "GET"} ${url.pathname}`);
+    return Promise.resolve(new Response(JSON.stringify({ ok: true, data }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  };
+  class TestWebSocket implements StreamSocket {
+    readyState = 0;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() {
+      queueMicrotask(() => {
+        if (this.readyState !== 0) return;
+        this.readyState = 1;
+        this.onopen?.();
+      });
+    }
+    send(): void {}
+    close(): void { this.readyState = 3; this.onclose?.(); }
+  }
+  installGlobal("window", dom.window);
+  installGlobal("document", dom.window.document);
+  installGlobal("navigator", dom.window.navigator);
+  installGlobal("HTMLElement", dom.window.HTMLElement);
+  installGlobal("Node", dom.window.Node);
+  installGlobal("fetch", mockFetch);
+  installGlobal("WebSocket", TestWebSocket);
+  installGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  try {
+    await act(async () => {
+      root.render(createElement(StrictMode, null, createElement(App)));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+    assert.ok(requests.some((path) => path.endsWith("/health")));
+    assert.ok(requests.some((path) => path.endsWith("/tools")));
+    assert.ok(requests.some((path) => path.endsWith("/approvals")));
+    assert.ok(requests.some((path) => path.endsWith("/conversations")));
+    assert.equal(fetchReceiverIsGlobal, true);
+    const composer = dom.window.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Kara"]');
+    assert.ok(composer);
+    assert.equal(composer.disabled, false);
+    assert.equal(dom.window.document.body.textContent?.includes("Kara could not reach the backend."), false);
+  } finally {
+    await act(async () => root.unmount());
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    dom.window.close();
+  }
+});
+
+test("backend initialization deduplicates concurrent and StrictMode attempts", async () => {
+  let resolveRun!: (value: string) => void;
+  let runs = 0;
+  let successes = 0;
+  const coordinator = new BackendInitializationCoordinator<string>({
+    run: () => { runs += 1; return new Promise((resolve) => { resolveRun = resolve; }); },
+    onSuccess: () => { successes += 1; },
+    onFailure: () => assert.fail("unexpected initialization failure"),
+  });
+  const first = coordinator.initialize();
+  const duplicate = coordinator.initialize();
+  assert.equal(runs, 1);
+  resolveRun("ready");
+  await Promise.all([first, duplicate]);
+  assert.equal(successes, 1);
+  assert.equal(coordinator.ready, true);
+  await coordinator.initialize();
+  assert.equal(runs, 1);
+
+  coordinator.dispose();
+  coordinator.activate();
+  await coordinator.initialize();
+  assert.equal(runs, 1);
+});
+
+test("backend initialization ignores stale results and recovers after failed attempts", async () => {
+  let attempt = 0;
+  let staleSuccesses = 0;
+  let failures = 0;
+  const coordinator = new BackendInitializationCoordinator<string>({
+    run: async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error("backend unavailable");
+      return "recovered";
+    },
+    onSuccess: () => { staleSuccesses += 1; },
+    onFailure: () => { failures += 1; },
+  });
+  await coordinator.initialize();
+  assert.equal(coordinator.ready, false);
+  assert.equal(failures, 1);
+  await coordinator.initialize();
+  assert.equal(coordinator.ready, true);
+  assert.equal(staleSuccesses, 1);
+
+  let resolveStale!: (value: string) => void;
+  const stale = new BackendInitializationCoordinator<string>({
+    run: () => new Promise((resolve) => { resolveStale = resolve; }),
+    onSuccess: () => { staleSuccesses += 1; },
+    onFailure: () => { failures += 1; },
+  });
+  const pending = stale.initialize();
+  stale.dispose();
+  resolveStale("too late");
+  await pending;
+  assert.equal(stale.ready, false);
+});
+
+test("composer availability requires REST readiness, WebSocket connection, and a conversation", () => {
+  assert.equal(composerReady(false, "connected", "conversation-1"), false);
+  assert.equal(composerReady(true, "disconnected", "conversation-1"), false);
+  assert.equal(composerReady(true, "connected", undefined), false);
+  assert.equal(composerReady(true, "connected", "conversation-1"), true);
 });
 
 test("REST client uses versioned routes, typed envelopes, and centralized API errors", async () => {
@@ -29,6 +176,18 @@ test("REST client uses versioned routes, typed envelopes, and centralized API er
 
   const failing = new KaraApi("http://127.0.0.1:4318", async () => new Response(JSON.stringify({ ok: false, error: { code: "APPROVAL_NOT_PENDING", message: "Already decided." } }), { status: 409 }));
   await assert.rejects(failing.decideApproval("call-1", "approve"), (error: unknown) => error instanceof ApiError && error.code === "APPROVAL_NOT_PENDING" && error.status === 409);
+});
+
+test("model REST client exposes active selection and rejects unavailable selection", async () => {
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  const client = new KaraApi("http://127.0.0.1:4318", async (input, init) => {
+    calls.push({ url: String(input), method: init?.method ?? "GET", ...(typeof init?.body === "string" ? { body: init.body } : {}) });
+    if (String(input).endsWith("/models/active") && init?.method === "PUT") return new Response(JSON.stringify({ ok: true, data: { modelId: "model-1", model: { id: "model-1", displayName: "Model One", providerId: "provider", providerModelId: "remote", modelType: "language", capabilities: ["conversation"], verifiedCapabilities: ["conversation"], availability: "available" } } }), { status: 200 });
+    return new Response(JSON.stringify({ ok: true, data: { modelId: null, model: null } }), { status: 200 });
+  });
+  assert.equal((await client.activeModel()).modelId, null);
+  assert.equal((await client.selectActiveModel("model-1")).modelId, "model-1");
+  assert.equal(JSON.parse(calls[1]?.body ?? "{}").modelId, "model-1");
 });
 
 test("screen capture REST client exposes status, display refresh, capture, and cancellation", async () => {
@@ -114,6 +273,7 @@ test("workflow and reminder REST client covers listing, creation, execution, can
   await client.runWorkflow("workflow-1");
   await client.cancelWorkflow("workflow-1");
   await client.notifications();
+  await client.interpretWorkflowRequest("Remind me tomorrow at 7 PM to study.", "Asia/Kolkata");
   assert.ok(calls.some((call) => call.url.endsWith("/reminders") && call.method === "POST"));
   assert.ok(calls.some((call) => call.url.endsWith("/workflows") && call.method === "POST"));
   assert.ok(calls.some((call) => call.url.endsWith("/workflow-1/cancel")));

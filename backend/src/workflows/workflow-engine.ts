@@ -3,6 +3,7 @@ import type { ToolExecutionRuntime } from "../tools/tool-execution-runtime.js";
 import type { KaraDatabase } from "../database/database.js";
 import { WorkflowStore } from "./workflow-store.js";
 import type { Reminder, Workflow, WorkflowExecution, WorkflowStep } from "./types.js";
+import { nextLocalOccurrence as nextDSTLocalOccurrence } from "./timezone-scheduler.js";
 
 export interface WorkflowEngineOptions {
   readonly now?: () => Date;
@@ -70,6 +71,7 @@ export class WorkflowEngine {
     this.store.updateWorkflow(id, { status: "running", startedAt: this.#now(), currentStep: 0 });
     this.store.createNotification({ type: "workflow_started", title: "Workflow started", message: workflow.name, relatedId: id });
     const results: Record<string, unknown> = {};
+    let lastStepIndex = -1;
     try {
       const started = this.#now();
       const maxDuration = workflow.definition.maxDurationMs ?? 120_000;
@@ -78,6 +80,10 @@ export class WorkflowEngine {
         if (this.#now().getTime() - started.getTime() > maxDuration) throw new WorkflowEngineError("TIMEOUT", "Workflow execution exceeded its duration limit.");
         const step = workflow.definition.steps[index];
         if (!step) throw new WorkflowEngineError("INVALID_STEP", "Workflow step is missing.");
+        lastStepIndex = index;
+        const toolDefinition = this.runtime.registry.getByName(step.toolName);
+        const retryability = toolDefinition && toolDefinition.requiredPermissions.length > 0 ? "review" : "safe";
+        this.store.upsertExecutionStep(execution.id, index, step.id, step.toolName, { status: "running", startedAt: this.#now(), retryability });
         if (!dependenciesCompleted(step, workflow.definition.steps, results, index)) throw new WorkflowEngineError("DEPENDENCY_NOT_COMPLETED", `Workflow step '${step.id}' has an unmet dependency.`);
         if (step.requireApproval) {
           const tool = this.runtime.registry.getByName(step.toolName);
@@ -96,6 +102,13 @@ export class WorkflowEngine {
         finally { clearTimeout(stepTimer); stepController.abort(); }
         if (!outcome.ok) throw new WorkflowEngineError(outcome.error.code, outcome.error.message);
         results[step.id] = "data" in outcome ? outcome.data : undefined;
+        const completedOutcome = results[step.id];
+        this.store.upsertExecutionStep(execution.id, index, step.id, step.toolName, {
+          status: "completed",
+          completedAt: this.#now(),
+          ...(completedOutcome && typeof completedOutcome === "object" ? { outcome: completedOutcome as Readonly<Record<string, unknown>> } : {}),
+          retryability,
+        });
         execution = this.store.updateExecution(execution.id, { status: "running", currentStep: index + 1, approvalRefs: [...execution.approvalRefs, callId] }) ?? execution;
       }
       const finalResult = trimResult(results, this.#maxOutputCharacters);
@@ -116,6 +129,14 @@ export class WorkflowEngine {
       const cancelled = engineError.code === "CANCELLED";
       const failedAt = this.#now();
       execution = this.store.updateExecution(execution.id, { status: cancelled ? "cancelled" : "failed", completedAt: failedAt, error: { code: engineError.code, message: engineError.message } }) ?? execution;
+      if (lastStepIndex >= 0) {
+        const step = workflow.definition.steps[lastStepIndex];
+        if (step) {
+          const toolDefinition = this.runtime.registry.getByName(step.toolName);
+          const retryability = toolDefinition && toolDefinition.requiredPermissions.length > 0 ? "review" : "safe";
+          this.store.upsertExecutionStep(execution.id, lastStepIndex, step.id, step.toolName, { status: cancelled ? "cancelled" : "uncertain", completedAt: failedAt, error: { code: engineError.code, message: engineError.message }, retryability });
+        }
+      }
       this.store.updateWorkflow(id, { status: cancelled ? "cancelled" : "failed", completedAt: failedAt, error: { code: engineError.code, message: engineError.message } });
       this.store.createNotification({ type: "workflow_failed", title: cancelled ? "Workflow cancelled" : "Workflow failed", message: `${workflow.name}: ${engineError.message}`, relatedId: id });
       return execution;
@@ -138,7 +159,37 @@ export class WorkflowEngine {
       const execution = this.store.listExecutions(workflow.id)[0];
       if (execution) this.store.updateExecution(execution.id, { status: "failed", completedAt: now, error: { code: "RECOVERY_INTERRUPTED", message: "Execution was interrupted by an application restart; uncertain side effects were not resumed." } });
       this.store.updateWorkflow(workflow.id, { status: "failed", enabled: workflow.enabled && workflow.definition.schedule?.enabled === true, completedAt: now, error: { code: "RECOVERY_INTERRUPTED", message: "Execution was interrupted by an application restart." } });
+      if (execution) {
+        for (const step of this.store.listExecutionSteps(execution.id)) {
+          if (step.status === "running" || step.status === "pending") this.store.upsertExecutionStep(execution.id, step.stepIndex, step.stepId, step.toolName, { status: "uncertain", completedAt: now, retryability: "review", error: { code: "RECOVERY_INTERRUPTED", message: "The operation outcome is unknown after restart." } });
+        }
+      }
     }
+  }
+
+  interruptedWorkflows(): readonly { readonly workflow: Workflow; readonly execution?: WorkflowExecution; readonly steps: readonly import("./types.js").WorkflowExecutionStep[] }[] {
+    return this.store.listWorkflows().filter((workflow) => workflow.status === "failed" && workflow.error?.code === "RECOVERY_INTERRUPTED").map((workflow) => {
+      const execution = this.store.listExecutions(workflow.id)[0];
+      return { workflow, ...(execution ? { execution } : {}), steps: execution ? this.store.listExecutionSteps(execution.id) : [] };
+    });
+  }
+
+  acknowledgeInterrupted(id: string): Workflow | undefined {
+    const workflow = this.store.getWorkflow(id);
+    if (!workflow || workflow.error?.code !== "RECOVERY_INTERRUPTED") return undefined;
+    return this.store.updateWorkflow(id, { status: "failed", enabled: false, completedAt: this.#now(), error: { code: "ACKNOWLEDGED_INTERRUPTION", message: "Interrupted execution was reviewed and acknowledged." } });
+  }
+
+  async rerunSafely(id: string): Promise<WorkflowExecution> {
+    const workflow = this.store.getWorkflow(id);
+    if (!workflow) throw new Error("Workflow was not found.");
+    const latest = this.store.listExecutions(id)[0];
+    if (latest) {
+      const uncertain = this.store.listExecutionSteps(latest.id).filter((step) => step.status === "uncertain");
+      if (uncertain.some((step) => step.retryability !== "safe")) throw new Error("Interrupted workflow requires user review and cannot be safely rerun automatically.");
+    }
+    this.store.updateWorkflow(id, { enabled: true, status: "created" });
+    return this.executeWorkflow(id);
   }
 }
 
@@ -161,46 +212,16 @@ function stepTimeout(workflow: Workflow, _step: WorkflowStep): number { return w
 
 function nextReminderRun(reminder: Reminder, now: Date): Date | undefined {
   if (reminder.recurrence === "none") return undefined;
-  return nextLocalOccurrence(now, reminder.timezone, reminder.recurrence === "weekly" ? 7 : 1, reminder.recurrenceWeekday);
+  return nextDSTLocalOccurrence(now, reminder.timezone, reminder.recurrence === "weekly" ? 7 : 1, reminder.recurrenceWeekday, "earliest");
 }
 
 function nextScheduledRun(workflow: Workflow, now: Date): Date | undefined {
   const schedule = workflow.definition.schedule;
   if (!schedule?.enabled || schedule.kind === "once") return undefined;
-  const date = nextLocalOccurrence(now, schedule.timezone, schedule.kind === "weekly" ? 7 : 1, schedule.weekday);
+  const date = nextDSTLocalOccurrence(now, schedule.timezone, schedule.kind === "weekly" ? 7 : 1, schedule.weekday, "earliest");
   if (!date) return undefined;
   if (schedule.endAt && date.getTime() > new Date(schedule.endAt).getTime()) return undefined;
   return date;
-}
-
-function nextLocalOccurrence(now: Date, timezone: string, days: number, weekday?: number): Date | undefined {
-  try {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: timezone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hourCycle: "h23",
-    }).formatToParts(now);
-    const value = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((part) => part.type === type)?.value);
-    const year = value("year");
-    const month = value("month");
-    const day = value("day");
-    const hour = value("hour");
-    const minute = value("minute");
-    const second = value("second");
-    const local = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-    local.setUTCDate(local.getUTCDate() + days);
-    if (weekday !== undefined) {
-      while (local.getUTCDay() !== weekday) local.setUTCDate(local.getUTCDate() + 1);
-    }
-    return local;
-  } catch {
-    return undefined;
-  }
 }
 
 function combineAbortSignals(left: AbortSignal, right: AbortSignal): AbortSignal {

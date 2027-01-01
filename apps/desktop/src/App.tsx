@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ApiError, KaraApi, type Approval, type Conversation, type Memory, type MemorySearchResult, type Message, type Model, type Persona, type Reminder, type ScreenDisplay, type Tool, type Workflow, type WorkflowExecution, type WorkflowNotification } from "./api/client";
+import { ApiError, KaraApi, type Approval, type Conversation, type Memory, type MemorySearchResult, type Message, type Model, type Page, type Persona, type Reminder, type ScreenDisplay, type Tool, type Workflow, type WorkflowExecution, type WorkflowNotification, type WorkflowProposal, type InterruptedWorkflow } from "./api/client";
 import { ConversationStreamClient, type StreamConnectionState, type StreamEvent } from "./websocket/stream-client";
 import { base64ToBlob, captureSelectedDisplay, processScreenshot } from "./vision/capture-provider";
 import { BrowserMicrophoneCaptureProvider } from "./voice/browser-capture-provider";
 import { BrowserSpeechToTextProvider } from "./voice/browser-speech-provider";
 import { BrowserTextToSpeechProvider } from "./voice/browser-tts-provider";
+import { KokoroTextToSpeechProvider } from "./voice/kokoro-tts-provider";
+import { VoiceProviderManager, type VoiceManagerStatus } from "./voice/voice-provider-manager";
 import { DesktopVoiceSessionManager } from "./voice/voice-session-manager";
+import { VoiceSettingsPanel } from "./voice/VoiceSettingsPanel";
+import { useVoiceSettings } from "./voice/voice-settings";
 import type { MicrophoneDevice } from "./voice/types";
 import type { StreamImage } from "./websocket/stream-client";
+import { BackendInitializationCoordinator, REST_UNREACHABLE_MESSAGE, composerReady } from "./services/backend-initialization";
 
 type Section = "conversation" | "vision" | "voice" | "memories" | "workflows" | "reminders" | "approvals" | "settings";
 const MEMORY_PAGE_SIZE = 50;
@@ -16,7 +21,9 @@ const api = new KaraApi();
 const stream = new ConversationStreamClient();
 const voiceCapture = new BrowserMicrophoneCaptureProvider();
 const voiceStt = new BrowserSpeechToTextProvider();
-const voiceTts = new BrowserTextToSpeechProvider();
+const browserTts = new BrowserTextToSpeechProvider();
+const kokoroTts = new KokoroTextToSpeechProvider();
+const voiceTts = new VoiceProviderManager(kokoroTts, browserTts, "kokoro");
 const voiceSession = new DesktopVoiceSessionManager(voiceCapture, voiceStt, voiceTts);
 
 export function App() {
@@ -44,8 +51,13 @@ export function App() {
   const [memoryDeletingId, setMemoryDeletingId] = useState<string>();
   const memoryRequestId = useRef(0);
   const [models, setModels] = useState<readonly Model[]>([]);
+  const [activeModelId, setActiveModelId] = useState<string>();
   const [persona, setPersona] = useState<Persona>();
   const [backend, setBackend] = useState<{ status: string; dependencies: { database: string; providersConfigured: number } }>();
+  const [restReady, setRestReady] = useState(false);
+  const [restInitializing, setRestInitializing] = useState(false);
+  const restReadyRef = useRef(false);
+  restReadyRef.current = restReady;
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
@@ -64,15 +76,16 @@ export function App() {
   const [voiceNotice, setVoiceNotice] = useState<string>();
   const [microphones, setMicrophones] = useState<readonly MicrophoneDevice[]>([]);
   const [microphoneId, setMicrophoneId] = useState<string>();
-  const [speechLanguage, setSpeechLanguage] = useState("en-US");
-  const [speechSpeed, setSpeechSpeed] = useState(1);
-  const [voiceAutoSpeak, setVoiceAutoSpeak] = useState(true);
+  const [voiceSettings, updateVoiceSettings] = useVoiceSettings();
   const [transcriptionPreview, setTranscriptionPreview] = useState("");
   const [voiceStatus, setVoiceStatus] = useState<{ enabled: boolean; maxRecordingMs: number; maxAudioBytes: number; language?: string; speechSpeed: number; sttProviderId?: string }>();
+  const [voiceEngineStatus, setVoiceEngineStatus] = useState<VoiceManagerStatus>();
   const [workflows, setWorkflows] = useState<readonly Workflow[]>([]);
   const [reminders, setReminders] = useState<readonly Reminder[]>([]);
   const [notifications, setNotifications] = useState<readonly WorkflowNotification[]>([]);
   const [workflowExecutions, setWorkflowExecutions] = useState<Readonly<Record<string, readonly WorkflowExecution[]>>>({});
+  const [workflowProposals, setWorkflowProposals] = useState<readonly WorkflowProposal[]>([]);
+  const [interruptedWorkflows, setInterruptedWorkflows] = useState<readonly InterruptedWorkflow[]>([]);
   const [workflowBusy, setWorkflowBusy] = useState<Readonly<Record<string, boolean>>>({});
   const [reminderBusy, setReminderBusy] = useState<Readonly<Record<string, boolean>>>({});
   const [approvalBusy, setApprovalBusy] = useState<Readonly<Record<string, boolean>>>({});
@@ -85,10 +98,55 @@ export function App() {
   const refreshConversations = useCallback(async () => { const page = await api.conversations(); setConversations(page.items); return page.items; }, []);
   const refreshApprovals = useCallback(async () => setApprovals(await api.approvals()), []);
   const loadMessages = useCallback(async (id: string) => { const page = await api.messages(id); if (activeIdRef.current === id) setMessages(page.items); }, []);
+  const restInitialization = useRef<BackendInitializationCoordinator<{
+    readonly backend: { status: string; dependencies: { database: string; providersConfigured: number } };
+    readonly tools: readonly Tool[];
+    readonly approvals: readonly Approval[];
+    readonly conversations: Page<Conversation>;
+  }> | undefined>(undefined);
+  if (!restInitialization.current) {
+    restInitialization.current = new BackendInitializationCoordinator({
+      run: async () => {
+        const [backend, tools, approvals, conversations] = await Promise.all([
+          api.health(),
+          api.tools(),
+          api.approvals(),
+          api.conversations(),
+        ]);
+        return { backend, tools, approvals, conversations };
+      },
+      onStart: () => setRestInitializing(true),
+      onSuccess: ({ backend, tools, approvals, conversations }) => {
+        restReadyRef.current = true;
+        setRestReady(true);
+        setRestInitializing(false);
+        setBackend(backend);
+        setTools(tools);
+        setApprovals(approvals);
+        setConversations(conversations.items);
+        const chosen = conversations.items.find((row) => row.id === activeIdRef.current) ?? conversations.items[0];
+        setActiveId(chosen?.id);
+        setMessages([]);
+        setError((current) => current === REST_UNREACHABLE_MESSAGE ? undefined : current);
+      },
+      onFailure: (cause) => {
+        restReadyRef.current = false;
+        setRestReady(false);
+        setRestInitializing(false);
+        setError(errorMessage(cause));
+      },
+    });
+  }
   useEffect(() => {
+    restInitialization.current?.activate();
     stream.connect();
+    void restInitialization.current?.initialize();
     const stopState = stream.subscribeState((state) => {
       setConnection(state);
+      if (state === "connected" && !restReadyRef.current) {
+        restInitialization.current?.activate();
+        void restInitialization.current?.initialize(true);
+      }
       if ((state === "error" || state === "disconnected") && Object.keys(runsRef.current).length > 0) {
         const interrupted = Object.keys(runsRef.current);
         setRuns({}); runsRef.current = {};
@@ -97,19 +155,37 @@ export function App() {
       }
     });
     const stopEvents = stream.subscribe((event) => handleStreamEvent(event));
-    void api.health().then(setBackend).catch((cause: unknown) => setError(errorMessage(cause)));
-    void api.tools().then(setTools).catch((cause: unknown) => setError(errorMessage(cause)));
-    void refreshApprovals().catch((cause: unknown) => setError(errorMessage(cause)));
-    void refreshConversations().then((rows) => {
-      const chosen = rows.find((row) => row.id === activeIdRef.current) ?? rows[0];
-      if (chosen) setActiveId(chosen.id);
-      else setMessages([]);
-    }).catch((cause: unknown) => setError(errorMessage(cause)));
-    return () => { stopEvents(); stopState(); stream.close(); };
+    return () => { restInitialization.current?.dispose(); stopEvents(); stopState(); stream.close(); };
   }, [refreshApprovals, refreshConversations]);
+  useEffect(() => {
+    let stopped = false;
+    let timer: number | undefined;
+    const scheduleRetry = () => {
+      if (stopped) return;
+      timer = window.setTimeout(() => {
+        if (stopped || restReadyRef.current) return;
+        restInitialization.current?.activate();
+        void restInitialization.current?.initialize(true).finally(() => {
+          if (!stopped && !restReadyRef.current) scheduleRetry();
+        });
+      }, 5_000);
+    };
+    scheduleRetry();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
+  useEffect(() => {
+    if (connection === "connected") return;
+    const timer = window.setInterval(() => {
+      stream.connect();
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [connection]);
   useEffect(() => { if (!activeId) { setMessages([]); return; } void loadMessages(activeId).catch((cause: unknown) => setError(errorMessage(cause))); }, [activeId, loadMessages]);
   useEffect(() => { if (visual && visual.conversationId !== activeId) { URL.revokeObjectURL(visual.previewUrl); setVisual(undefined); } }, [activeId, visual]);
-  useEffect(() => { if (section === "settings") void Promise.all([api.models().then(setModels), api.persona().then(setPersona), api.health().then(setBackend)]).catch((cause: unknown) => setError(errorMessage(cause))); }, [section]);
+  useEffect(() => { if (section === "settings") void Promise.all([api.models().then(setModels), api.activeModel().then((active) => setActiveModelId(active.modelId ?? undefined)), api.persona().then(setPersona), api.health().then(setBackend)]).catch((cause: unknown) => setError(errorMessage(cause))); }, [section]);
   useEffect(() => { if (section === "vision") void refreshScreenDisplays(); }, [section]);
   useEffect(() => {
     if (section !== "voice") return;
@@ -119,15 +195,28 @@ export function App() {
     ]).then(([status, devices]) => {
       setVoiceStatus(status);
       setMicrophones(devices);
-      if (status.language) setSpeechLanguage(status.language);
-      setSpeechSpeed(status.speechSpeed);
+      if (status.language) updateVoiceSettings({ language: status.language });
+      if (voiceSettings.provider === "browser") updateVoiceSettings({ rate: status.speechSpeed });
     }).catch((cause: unknown) => setVoiceError(errorMessage(cause)));
-  }, [section]);
+  }, [section, voiceSettings.provider]);
+  useEffect(() => { void voiceTts.setPreferred(voiceSettings.provider); }, [voiceSettings.provider]);
+  useEffect(() => {
+    if (section !== "voice") return;
+    let active = true;
+    const poll = async (): Promise<void> => {
+      if (voiceSettings.provider === "kokoro") await voiceTts.refresh();
+      const status = await voiceTts.getStatus();
+      if (active) setVoiceEngineStatus(status);
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 5_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [section, voiceSettings.provider]);
   useEffect(() => { if (section === "memories") void loadMemoryPage(true, activeMemoryQuery, memoryState); }, [section, activeMemoryQuery, memoryState]);
   useEffect(() => {
     if (section !== "workflows" && section !== "reminders") return;
-    void Promise.all([api.workflows(), api.reminders(), api.notifications()])
-      .then(([workflowPage, reminderPage, notificationPage]) => { setWorkflows(workflowPage.items); setReminders(reminderPage.items); setNotifications(notificationPage.items); })
+    void Promise.all([api.workflows(), api.reminders(), api.notifications(), api.workflowProposals(), api.interruptedWorkflows()])
+      .then(([workflowPage, reminderPage, notificationPage, proposalPage, interruptedPage]) => { setWorkflows(workflowPage.items); setReminders(reminderPage.items); setNotifications(notificationPage.items); setWorkflowProposals(proposalPage.items); setInterruptedWorkflows(interruptedPage.items); })
       .catch((cause: unknown) => setError(errorMessage(cause)));
   }, [section]);
   useEffect(() => { messageEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages, activeRun?.text]);
@@ -144,7 +233,7 @@ export function App() {
     else if (event.type === "tool.result.available") updateRun(targetId, (run) => ({ ...run, activities: [...run.activities, { kind: "result", label: `${event.toolName} finished` }] }));
     else if (event.type === "assistant.completed") {
       deleteRun(targetId);
-      if (voiceAutoSpeak && event.message && typeof event.message === "object" && "content" in event.message && typeof (event.message as { content?: unknown }).content === "string") {
+      if (voiceSettings.autoSpeak && event.message && typeof event.message === "object" && "content" in event.message && typeof (event.message as { content?: unknown }).content === "string") {
         void speakResponse((event.message as { content: string }).content);
       }
       void api.messages(targetId).then((page) => { if (activeIdRef.current === targetId) setMessages(page.items); }).then(() => refreshConversations()).catch((cause: unknown) => setError(errorMessage(cause)));
@@ -174,7 +263,21 @@ export function App() {
     event?.preventDefault(); const content = draft.trim(); const id = activeId; const attachment = visual?.conversationId === id ? visual : undefined;
     if (!id || (!content && !attachment) || runsRef.current[id]) return;
     if (connection !== "connected") { setError("The stream is disconnected. Reconnect before sending; messages are not resent automatically."); return; }
+    if (!restReadyRef.current) { setError("REST initialization is not complete. Kara will retry automatically when the backend is available."); return; }
     setDraft(""); setError(undefined); setNotice(undefined);
+    if (!attachment && /\b(remind me|create (a )?(reminder|workflow)|cancel (a )?workflow|disable (a )?workflow|enable (a )?workflow|every (sunday|monday|tuesday|wednesday|thursday|friday|saturday)|scheduled workflow)\b/i.test(content)) {
+      try {
+        const interpreted = await api.interpretWorkflowRequest(content, Intl.DateTimeFormat().resolvedOptions().timeZone, id);
+        if (interpreted.proposal) {
+          setWorkflowProposals((current) => [interpreted.proposal!, ...current]);
+          setSection(interpreted.proposal.kind.includes("reminder") ? "reminders" : "workflows");
+          setNotice("Proposal created. Review and explicitly confirm or reject it before persistence.");
+          return;
+        }
+        setNotice("The request was recognized but needs clarification before a proposal can be created.");
+        return;
+      } catch (cause) { setError(errorMessage(cause)); return; }
+    }
     const requestId = `kara_${crypto.randomUUID().replaceAll("-", "")}`;
     const user: Message = { id: `local_user_${requestId}`, role: "user", content, sequence: messages.length + 1, timestamp: new Date().toISOString() };
     setMessages((current) => [...current, user]);
@@ -195,7 +298,7 @@ export function App() {
     if (!activeId) { setVoiceError("Select or create a conversation before starting voice."); return; }
     setVoiceError(undefined); setVoiceNotice(undefined); setTranscriptionPreview(""); setVoiceBusy(true);
     try {
-      await voiceSession.start(microphoneId, speechLanguage, voiceStatus?.maxRecordingMs ?? 60_000);
+      await voiceSession.start(microphoneId, voiceSettings.language, voiceStatus?.maxRecordingMs ?? 60_000);
       setVoiceRecording(true); setVoiceNotice("Recording started. Press Stop to transcribe.");
     } catch (cause) { setVoiceError(cause instanceof Error ? cause.message : "Microphone capture failed."); }
     finally { setVoiceBusy(false); }
@@ -221,6 +324,7 @@ export function App() {
     const id = activeId;
     if (!id || !text.trim() || runsRef.current[id]) return;
     if (connection !== "connected") { setVoiceError("The stream is disconnected. Reconnect before sending voice."); return; }
+    if (!restReadyRef.current) { setVoiceError("REST initialization is not complete. Kara will retry automatically."); return; }
     const requestId = `kara_${crypto.randomUUID().replaceAll("-", "")}`;
     setMessages((current) => [...current, { id: `local_voice_${requestId}`, role: "user", content: text.trim(), sequence: messages.length + 1, timestamp: new Date().toISOString() }]);
     const voiceRun: Run = { requestId, text: "", status: "streaming", activities: [] };
@@ -231,14 +335,14 @@ export function App() {
   async function speakResponse(text: string): Promise<void> {
     if (!text.trim()) return;
     setVoiceSpeaking(true); setVoiceError(undefined);
-    try { await voiceSession.speak(text, { speed: speechSpeed }); }
+    try { await voiceSession.speak(text, { voiceId: voiceSettings.voiceId, speed: voiceSettings.rate, language: voiceSettings.language, pitch: voiceSettings.pitch, volume: voiceSettings.volume }); }
     catch (cause) { setVoiceError(cause instanceof Error ? cause.message : "Speech playback failed."); }
     finally { setVoiceSpeaking(false); }
   }
   function stopSpeaking(): void { voiceSession.stopSpeaking(); setVoiceSpeaking(false); setVoiceNotice("Speech playback stopped."); }
   async function refreshWorkflowData(): Promise<void> {
-    const [workflowPage, reminderPage, notificationPage] = await Promise.all([api.workflows(), api.reminders(), api.notifications()]);
-    setWorkflows(workflowPage.items); setReminders(reminderPage.items); setNotifications(notificationPage.items);
+    const [workflowPage, reminderPage, notificationPage, proposalPage, interruptedPage] = await Promise.all([api.workflows(), api.reminders(), api.notifications(), api.workflowProposals(), api.interruptedWorkflows()]);
+    setWorkflows(workflowPage.items); setReminders(reminderPage.items); setNotifications(notificationPage.items); setWorkflowProposals(proposalPage.items); setInterruptedWorkflows(interruptedPage.items);
   }
   async function createSimpleReminder(): Promise<void> {
     const title = window.prompt("Reminder title");
@@ -283,6 +387,37 @@ export function App() {
   async function cancelWorkflow(id: string): Promise<void> {
     setWorkflowBusy((current) => ({ ...current, [id]: true }));
     try { await api.cancelWorkflow(id); await refreshWorkflowData(); }
+    catch (cause) { setError(errorMessage(cause)); }
+    finally { setWorkflowBusy((current) => ({ ...current, [id]: false })); }
+  }
+  async function selectModel(modelId: string): Promise<void> {
+    setBusy(true); setError(undefined);
+    try {
+      const result = await api.selectActiveModel(modelId);
+      setActiveModelId(result.modelId);
+      setNotice(`Active model set to ${result.model.displayName}.`);
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+  async function confirmProposal(id: string): Promise<void> {
+    setWorkflowBusy((current) => ({ ...current, [id]: true }));
+    try { await api.confirmWorkflowProposal(id); await refreshWorkflowData(); setNotice("Proposal confirmed and persisted."); }
+    catch (cause) { setError(errorMessage(cause)); }
+    finally { setWorkflowBusy((current) => ({ ...current, [id]: false })); }
+  }
+  async function rejectProposal(id: string): Promise<void> {
+    setWorkflowBusy((current) => ({ ...current, [id]: true }));
+    try { await api.rejectWorkflowProposal(id); await refreshWorkflowData(); setNotice("Proposal rejected."); }
+    catch (cause) { setError(errorMessage(cause)); }
+    finally { setWorkflowBusy((current) => ({ ...current, [id]: false })); }
+  }
+  async function acknowledgeInterrupted(id: string): Promise<void> {
+    try { await api.acknowledgeInterruptedWorkflow(id); await refreshWorkflowData(); setNotice("Interrupted workflow acknowledged."); }
+    catch (cause) { setError(errorMessage(cause)); }
+  }
+  async function rerunInterrupted(id: string): Promise<void> {
+    setWorkflowBusy((current) => ({ ...current, [id]: true }));
+    try { await api.rerunWorkflowSafely(id); await refreshWorkflowData(); setNotice("Safe workflow rerun started."); }
     catch (cause) { setError(errorMessage(cause)); }
     finally { setWorkflowBusy((current) => ({ ...current, [id]: false })); }
   }
@@ -395,12 +530,12 @@ export function App() {
         </div>)}
         {conversations.length === 0 && <p className="empty-history">Your conversations will show up here.</p>}
       </div>
-      <div className="sidebar-bottom"><ConnectionDot state={connection} /><span>{connectionLabel(connection)}</span><button className="icon-button reconnect" aria-label="Reconnect to backend" onClick={() => stream.connect()} title="Reconnect">↻</button></div>
+      <div className="sidebar-bottom"><ConnectionDot state={connection} /><span>{connectionLabel(connection, restReady, restInitializing)}</span><button className="icon-button reconnect" aria-label="Reconnect to backend" onClick={() => { stream.connect(); restInitialization.current?.activate(); void restInitialization.current?.initialize(true); }} title="Reconnect">↻</button></div>
     </aside>
 
     {mobileMenuOpen && <button className="mobile-backdrop" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)} />}
     <main className="main-panel">
-      <header className="topbar"><button className="mobile-brand" aria-label="Open navigation" onClick={() => setMobileMenuOpen((open) => !open)}><span className="brand-mark">k</span><strong>Kara</strong><span className="menu-glyph">☰</span></button><div className="top-context">{section === "conversation" ? activeConversation?.title || "A quiet place to think" : section === "approvals" ? "Tool approvals" : section === "memories" ? "Memory library" : section === "workflows" ? "Personal workflows" : section === "reminders" ? "Reminders" : section === "voice" ? "Voice conversation" : section === "vision" ? "Visual observation" : "Settings"}</div><div className="top-status"><ConnectionDot state={connection} /><span>{connectionLabel(connection)}</span></div></header>
+      <header className="topbar"><button className="mobile-brand" aria-label="Open navigation" onClick={() => setMobileMenuOpen((open) => !open)}><span className="brand-mark">k</span><strong>Kara</strong><span className="menu-glyph">☰</span></button><div className="top-context">{section === "conversation" ? activeConversation?.title || "A quiet place to think" : section === "approvals" ? "Tool approvals" : section === "memories" ? "Memory library" : section === "workflows" ? "Personal workflows" : section === "reminders" ? "Reminders" : section === "voice" ? "Voice conversation" : section === "vision" ? "Visual observation" : "Settings"}</div><div className="top-status"><ConnectionDot state={connection} /><span>{connectionLabel(connection, restReady, restInitializing)}</span></div></header>
       {error && <div className="alert error-alert" role="alert"><span>{error}</span><button onClick={() => setError(undefined)} aria-label="Dismiss error">×</button></div>}
       {notice && <div className="alert notice-alert" role="status"><span>{notice}</span><button onClick={() => setNotice(undefined)} aria-label="Dismiss notice">×</button></div>}
       {section === "conversation" && <>
@@ -411,15 +546,15 @@ export function App() {
             <div ref={messageEnd} />
           </div>}
         </div>
-        <div className="composer-wrap"><form className="composer" onSubmit={(event) => void sendMessage(event)}><textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onComposerKeyDown} placeholder={activeId ? "Message Kara…" : "Start a conversation to begin"} aria-label="Message Kara" disabled={!activeId || connection !== "connected"} rows={1} /><div className="composer-footer"><span><kbd>Enter</kbd> to send <span className="key-separator">·</span> <kbd>Shift + Enter</kbd> for a new line</span>{activeRun ? <button type="button" className="stop-button" onClick={cancelActive}><span>■</span> Stop</button> : <button type="submit" className="send-button" disabled={!draft.trim() || !activeId || connection !== "connected"} aria-label="Send message"><Glyph name="send" /></button>}</div></form><div className="composer-note">Kara can make mistakes. Tool outputs are treated as untrusted information.</div></div>
+        <div className="composer-wrap"><form className="composer" onSubmit={(event) => void sendMessage(event)}><textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onComposerKeyDown} placeholder={activeId ? "Message Kara…" : restReady ? "Start a conversation to begin" : restInitializing ? "Connecting to Kara…" : "Kara is unavailable"} aria-label="Message Kara" disabled={!composerReady(restReady, connection, activeId)} rows={1} /><div className="composer-footer"><span><kbd>Enter</kbd> to send <span className="key-separator">·</span> <kbd>Shift + Enter</kbd> for a new line</span>{activeRun ? <button type="button" className="stop-button" onClick={cancelActive}><span>■</span> Stop</button> : <button type="submit" className="send-button" disabled={!draft.trim() || !composerReady(restReady, connection, activeId)} aria-label="Send message"><Glyph name="send" /></button>}</div></form><div className="composer-note">{restReady ? "Kara can make mistakes. Tool outputs are treated as untrusted information." : restInitializing ? "Loading backend state…" : "Kara is unavailable until REST initialization succeeds."}</div></div>
       </>}
       {section === "vision" && <section className="settings-content vision-page"><div className="memory-heading"><div><div className="section-kicker">EXPLICIT SCREEN INPUT</div><h1>Observe your screen</h1><p className="section-intro">{captureStatus?.enabled ? "Choose a display and capture one frame only after you press Capture." : "Native capture is disabled. Kara can fall back to the browser system display picker."}</p></div></div><article className="settings-card vision-card"><h2>{activeConversation?.title ?? "No conversation selected"}</h2><p>Capture is user initiated and the screenshot remains transient. It is removed when you switch conversations or submit it.</p>{captureStatus?.enabled && displays.length > 0 && <label className="vision-display"><span>Display</span><select value={selectedDisplayId} onChange={(event) => setSelectedDisplayId(event.target.value)}>{displays.map((display) => <option key={display.id} value={display.id}>{display.name}{display.primary ? " (primary)" : ""} - {display.bounds.width}x{display.bounds.height}</option>)}</select></label>}<div className="vision-actions"><button className="memory-create" type="button" disabled={!activeId || captureBusy} onClick={() => void captureScreen()}>{captureBusy ? "Capturing…" : "Capture display"}</button>{captureStatus?.enabled && <button className="secondary-button" type="button" disabled={captureBusy} onClick={() => void refreshScreenDisplays()}>Refresh displays</button>}<button className="secondary-button" type="button" disabled={!captureBusy} onClick={() => captureController.current?.abort()}>Cancel capture</button></div>{captureError && <p className="vision-status error-status" role="alert">{captureError}</p>}<p className="vision-status">{captureBusy ? "Processing one screenshot…" : captureStatus?.enabled ? "Native capture authorization is enabled." : "Waiting for explicit capture."}</p>{visual && visual.conversationId === activeId && <><div className="vision-preview"><img src={visual.previewUrl} alt="Captured screen preview" /><div><strong>Screenshot preview</strong><span>Sent only with the message below.</span><button className="secondary-button" type="button" onClick={() => { URL.revokeObjectURL(visual.previewUrl); setVisual(undefined); }}>Discard screenshot</button></div></div><form className="composer vision-composer" onSubmit={(event) => void sendMessage(event)}><textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="What would you like Kara to look at?" aria-label="Question about screenshot" rows={3} /><button className="memory-create" type="submit" disabled={connection !== "connected" || !!activeRun || captureBusy}>Send visual context</button></form></>}</article></section>}
-      {section === "voice" && <section className="settings-content voice-page"><div className="memory-heading"><div><div className="section-kicker">PUSH TO TALK</div><h1>Voice conversation</h1><p className="section-intro">Capture starts only after you press Start recording. Audio remains transient unless a configured provider receives it.</p></div></div><article className="settings-card voice-card"><h2>{activeConversation?.title ?? "No conversation selected"}</h2><div className={voiceRecording ? "voice-recording active" : "voice-recording"} role="status" aria-live="polite"><i />{voiceRecording ? "Recording in progress" : voiceSpeaking ? "Kara is speaking" : "Microphone idle"}</div><label className="voice-setting"><span>Microphone</span><select value={microphoneId ?? ""} onChange={(event) => setMicrophoneId(event.target.value || undefined)}><option value="">Default microphone</option>{microphones.map((device) => <option key={device.deviceId} value={device.deviceId}>{device.label || "Microphone"}</option>)}</select></label><div className="voice-settings-grid"><label className="voice-setting"><span>Speech language</span><input value={speechLanguage} onChange={(event) => setSpeechLanguage(event.target.value)} aria-label="Speech language" /></label><label className="voice-setting"><span>Speech speed</span><input type="range" min="0.5" max="2" step="0.1" value={speechSpeed} onChange={(event) => setSpeechSpeed(Number(event.target.value))} aria-label="Speech speed" /><output>{speechSpeed.toFixed(1)}x</output></label></div><label className="voice-toggle"><input type="checkbox" checked={voiceAutoSpeak} onChange={(event) => setVoiceAutoSpeak(event.target.checked)} /> Speak Kara responses automatically</label><div className="voice-actions"><button className="memory-create" type="button" disabled={!activeId || voiceRecording || voiceBusy} onClick={() => void startVoiceCapture()}>{voiceBusy && !voiceRecording ? "Starting…" : "Start recording"}</button><button className="memory-create" type="button" disabled={!voiceRecording || voiceBusy} onClick={() => void finishVoiceCapture()}>Stop & transcribe</button><button className="secondary-button" type="button" disabled={!voiceRecording} onClick={cancelVoiceCapture}>Cancel recording</button><button className="secondary-button" type="button" disabled={!voiceSpeaking} onClick={stopSpeaking}>Stop speaking</button></div>{voiceError && <p className="voice-status error-status" role="alert">{voiceError}</p>}<p className="voice-status" role="status">{voiceNotice ?? (voiceStatus?.sttProviderId ? "Configured backend STT is available." : "Browser speech recognition and synthesis are provider fallbacks.")}</p>{transcriptionPreview && <div className="transcription-preview"><strong>Recognized text</strong><p>{transcriptionPreview}</p></div>}</article></section>}
-      {section === "workflows" && <section className="settings-content"><div className="memory-heading"><div><div className="section-kicker">CONTROLLED AUTOMATION</div><h1>Workflows</h1><p className="section-intro">Create bounded multi-step routines that use existing tools and approvals.</p></div><button className="memory-create" type="button" onClick={() => void createSimpleWorkflow()}>Create workflow</button></div>{notifications.filter((item) => item.type.startsWith("workflow")).length > 0 && <div className="workflow-notices">{notifications.filter((item) => item.type.startsWith("workflow")).slice(0, 5).map((item) => <div key={item.id}><strong>{item.title}</strong><span>{item.message}</span></div>)}</div>}<div className="workflow-list">{workflows.map((workflow) => <article className="settings-card workflow-card" key={workflow.id}><div className="card-heading"><div><span className="card-eyebrow">{workflow.status.toUpperCase()}</span><h2>{workflow.name}</h2></div><span className={workflow.enabled ? "availability good" : "availability"}><i />{workflow.enabled ? "enabled" : "disabled"}</span></div><p className="card-description">{workflow.definition.description ?? `${workflow.definition.steps.length} bounded step${workflow.definition.steps.length === 1 ? "" : "s"} · ${workflow.timezone}`}</p>{workflow.nextRunAt && <p className="workflow-schedule">Next run: {new Date(workflow.nextRunAt).toLocaleString()}</p>}<div className="workflow-actions"><button className="memory-create" type="button" disabled={!workflow.enabled || workflowBusy[workflow.id]} onClick={() => void runWorkflow(workflow.id)}>Run now</button><button className="secondary-button" type="button" disabled={workflowBusy[workflow.id]} onClick={() => void cancelWorkflow(workflow.id)}>Cancel</button></div></article>)}</div>{workflows.length === 0 && <div className="inline-empty">No workflows created yet.</div>}</section>}
-      {section === "reminders" && <section className="settings-content"><div className="memory-heading"><div><div className="section-kicker">TIME-BASED TASKS</div><h1>Reminders</h1><p className="section-intro">Upcoming and completed reminders use the timezone shown when they are created.</p></div><button className="memory-create" type="button" onClick={() => void createSimpleReminder()}>Create reminder</button></div>{notifications.filter((item) => item.type === "reminder_due").length > 0 && <div className="workflow-notices">{notifications.filter((item) => item.type === "reminder_due").slice(0, 5).map((item) => <div key={item.id}><strong>{item.title}</strong><span>{item.message}</span></div>)}</div>}<div className="reminder-list">{reminders.map((reminder) => <article className="settings-card reminder-card" key={reminder.id}><div><span className="card-eyebrow">{reminder.state.toUpperCase()}</span><h2>{reminder.title}</h2><p>{reminder.nextRunAt ? new Date(reminder.nextRunAt).toLocaleString() : new Date(reminder.dueAt).toLocaleString()} · {reminder.timezone}</p></div><div className="workflow-actions">{reminder.state === "active" && <button className="memory-create" type="button" disabled={reminderBusy[reminder.id]} onClick={() => void completeReminder(reminder.id)}>Complete</button>}<button className="secondary-button" type="button" disabled={reminderBusy[reminder.id]} onClick={() => void deleteReminder(reminder.id)}>Delete</button></div></article>)}</div>{reminders.length === 0 && <div className="inline-empty">No reminders created yet.</div>}</section>}
+      {section === "voice" && <section className="settings-content voice-page"><div className="memory-heading"><div><div className="section-kicker">PUSH TO TALK</div><h1>Voice conversation</h1><p className="section-intro">Capture starts only after you press Start recording. Audio remains transient unless a configured provider receives it.</p></div></div><article className="settings-card voice-card"><h2>{activeConversation?.title ?? "No conversation selected"}</h2><div className={voiceRecording ? "voice-recording active" : "voice-recording"} role="status" aria-live="polite"><i />{voiceRecording ? "Recording in progress" : voiceSpeaking ? "Kara is speaking" : "Microphone idle"}</div><label className="voice-setting"><span>Microphone</span><select value={microphoneId ?? ""} onChange={(event) => setMicrophoneId(event.target.value || undefined)}><option value="">Default microphone</option>{microphones.map((device) => <option key={device.deviceId} value={device.deviceId}>{device.label || "Microphone"}</option>)}</select></label><VoiceSettingsPanel settings={voiceSettings} onChange={updateVoiceSettings} tts={voiceTts} status={voiceSettings.provider === "browser" ? "Browser SpeechSynthesis is active." : voiceEngineStatus?.kokoro.ready ? `Kokoro ready (${voiceEngineStatus.kokoro.voices.length} voices, CPU)` : voiceEngineStatus?.kokoro.error ? `Kokoro unavailable — browser fallback. ${voiceEngineStatus.kokoro.error}` : "Kokoro is starting…"} onPreview={() => setVoiceNotice("Previewing selected voice.")} /><div className="voice-actions"><button className="memory-create" type="button" disabled={!activeId || voiceRecording || voiceBusy} onClick={() => void startVoiceCapture()}>{voiceBusy && !voiceRecording ? "Starting…" : "Start recording"}</button><button className="memory-create" type="button" disabled={!voiceRecording || voiceBusy} onClick={() => void finishVoiceCapture()}>Stop & transcribe</button><button className="secondary-button" type="button" disabled={!voiceRecording} onClick={cancelVoiceCapture}>Cancel recording</button><button className="secondary-button" type="button" disabled={!voiceSpeaking} onClick={stopSpeaking}>Stop speaking</button></div>{voiceError && <p className="voice-status error-status" role="alert">{voiceError}</p>}<p className="voice-status" role="status">{voiceNotice ?? (voiceStatus?.sttProviderId ? "Configured backend STT is available." : "Browser speech recognition and synthesis are provider fallbacks.")}</p>{transcriptionPreview && <div className="transcription-preview"><strong>Recognized text</strong><p>{transcriptionPreview}</p></div>}</article></section>}
+      {section === "workflows" && <section className="settings-content"><div className="memory-heading"><div><div className="section-kicker">CONTROLLED AUTOMATION</div><h1>Workflows</h1><p className="section-intro">Create bounded multi-step routines that use existing tools and approvals.</p></div><button className="memory-create" type="button" onClick={() => void createSimpleWorkflow()}>Create workflow</button></div>{workflowProposals.filter((proposal) => proposal.status === "pending" && proposal.kind === "create_workflow").length > 0 && <div className="workflow-proposals"><h2>Pending proposals</h2>{workflowProposals.filter((proposal) => proposal.status === "pending" && proposal.kind === "create_workflow").map((proposal) => <article className="settings-card proposal-card" key={proposal.id}><span className="card-eyebrow">AWAITING EXPLICIT CONFIRMATION</span><p>{proposal.explanation}</p><pre>{JSON.stringify(proposal.payload, null, 2)}</pre><div className="workflow-actions"><button className="memory-create" type="button" disabled={workflowBusy[proposal.id]} onClick={() => void confirmProposal(proposal.id)}>Confirm</button><button className="secondary-button" type="button" disabled={workflowBusy[proposal.id]} onClick={() => void rejectProposal(proposal.id)}>Reject</button></div></article>)}</div>}{interruptedWorkflows.length > 0 && <div className="workflow-proposals"><h2>Interrupted recovery</h2>{interruptedWorkflows.map((item) => <article className="settings-card recovery-card" key={item.workflow.id}><span className="card-eyebrow">REVIEW REQUIRED</span><h2>{item.workflow.name}</h2>{item.steps.map((step) => <p key={step.id}><strong>{step.toolName}</strong>: {step.status} · {step.retryability}{step.approvalRef ? ` · approval ${step.approvalRef}` : ""}</p>)}<div className="workflow-actions"><button className="secondary-button" type="button" onClick={() => void acknowledgeInterrupted(item.workflow.id)}>Acknowledge</button><button className="memory-create" type="button" disabled={workflowBusy[item.workflow.id]} onClick={() => void rerunInterrupted(item.workflow.id)}>Rerun only if safe</button></div></article>)}</div>}{notifications.filter((item) => item.type.startsWith("workflow")).length > 0 && <div className="workflow-notices">{notifications.filter((item) => item.type.startsWith("workflow")).slice(0, 5).map((item) => <div key={item.id}><strong>{item.title}</strong><span>{item.message}</span></div>)}</div>}<div className="workflow-list">{workflows.map((workflow) => <article className="settings-card workflow-card" key={workflow.id}><div className="card-heading"><div><span className="card-eyebrow">{workflow.status.toUpperCase()}</span><h2>{workflow.name}</h2></div><span className={workflow.enabled ? "availability good" : "availability"}><i />{workflow.enabled ? "enabled" : "disabled"}</span></div><p className="card-description">{workflow.definition.description ?? `${workflow.definition.steps.length} bounded step${workflow.definition.steps.length === 1 ? "" : "s"} · ${workflow.timezone}`}</p>{workflow.nextRunAt && <p className="workflow-schedule">Next run: {new Date(workflow.nextRunAt).toLocaleString()} · {workflow.timezone}</p>}<div className="workflow-actions"><button className="memory-create" type="button" disabled={!workflow.enabled || workflowBusy[workflow.id]} onClick={() => void runWorkflow(workflow.id)}>Run now</button><button className="secondary-button" type="button" disabled={workflowBusy[workflow.id]} onClick={() => void cancelWorkflow(workflow.id)}>Cancel</button></div></article>)}</div>{workflows.length === 0 && <div className="inline-empty">No workflows created yet.</div>}</section>}
+      {section === "reminders" && <section className="settings-content"><div className="memory-heading"><div><div className="section-kicker">TIME-BASED TASKS</div><h1>Reminders</h1><p className="section-intro">Upcoming and completed reminders use the timezone shown when they are created.</p></div><button className="memory-create" type="button" onClick={() => void createSimpleReminder()}>Create reminder</button></div>{workflowProposals.filter((proposal) => proposal.status === "pending" && proposal.kind === "create_reminder").length > 0 && <div className="workflow-proposals"><h2>Pending reminder proposals</h2>{workflowProposals.filter((proposal) => proposal.status === "pending" && proposal.kind === "create_reminder").map((proposal) => <article className="settings-card proposal-card" key={proposal.id}><span className="card-eyebrow">AWAITING EXPLICIT CONFIRMATION</span><p>{proposal.explanation}</p><pre>{JSON.stringify(proposal.payload, null, 2)}</pre><div className="workflow-actions"><button className="memory-create" type="button" disabled={workflowBusy[proposal.id]} onClick={() => void confirmProposal(proposal.id)}>Confirm</button><button className="secondary-button" type="button" disabled={workflowBusy[proposal.id]} onClick={() => void rejectProposal(proposal.id)}>Reject</button></div></article>)}</div>}{notifications.filter((item) => item.type === "reminder_due").length > 0 && <div className="workflow-notices">{notifications.filter((item) => item.type === "reminder_due").slice(0, 5).map((item) => <div key={item.id}><strong>{item.title}</strong><span>{item.message}</span></div>)}</div>}<div className="reminder-list">{reminders.map((reminder) => <article className="settings-card reminder-card" key={reminder.id}><div><span className="card-eyebrow">      {reminder.state.toUpperCase()}</span><h2>{reminder.title}</h2><p>{reminder.nextRunAt ? new Date(reminder.nextRunAt).toLocaleString() : new Date(reminder.dueAt).toLocaleString()} · {reminder.timezone}</p></div><div className="workflow-actions">{reminder.state === "active" && <button className="memory-create" type="button" disabled={reminderBusy[reminder.id]} onClick={() => void completeReminder(reminder.id)}>Complete</button>}<button className="secondary-button" type="button" disabled={reminderBusy[reminder.id]} onClick={() => void deleteReminder(reminder.id)}>Delete</button></div></article>)}</div>{reminders.length === 0 && <div className="inline-empty">No reminders created yet.</div>}</section>}
       {section === "approvals" && <ApprovalsView approvals={approvals} tools={tools} busy={approvalBusy} onDecide={(id, action) => void decide(id, action)} />}
       {section === "memories" && <MemoryView memories={memories} query={memoryQuery} state={memoryState} loading={memoryLoading} error={memoryError} hasMore={memoryHasMore} detailId={memoryDetailId} deletingId={memoryDeletingId} onQueryChange={setMemoryQuery} onSearch={submitMemorySearch} onStateChange={(state) => { setMemoryState(state); setMemoryOffset(0); }} onCreate={() => setMemoryEditor("new")} onEdit={setMemoryEditor} onDelete={(memory) => void deleteMemory(memory)} onToggleDetail={(id) => setMemoryDetailId((current) => current === id ? undefined : id)} onLoadMore={() => void loadMemoryPage(false)} onRetry={() => void loadMemoryPage(true)} />}
-      {section === "settings" && <SettingsView models={models} persona={persona} backend={backend} tools={tools} connection={connection} />}
+      {section === "settings" && <SettingsView models={models} activeModelId={activeModelId} onSelectModel={(modelId) => void selectModel(modelId)} persona={persona} backend={backend} tools={tools} connection={connection} />}
     </main>
     {memoryEditor && <MemoryEditor memory={memoryEditor === "new" ? undefined : memoryEditor} saving={memorySaving} error={memoryError} onClose={() => { if (!memorySaving) { setMemoryEditor(undefined); setMemoryError(undefined); } }} onSubmit={(event) => void saveMemory(event)} />}
   </div>;
@@ -472,9 +607,9 @@ function ApprovalsView({ approvals, tools, busy, onDecide }: { approvals: readon
     {approvals.length === 0 ? <div className="empty-card"><div className="empty-shield"><Glyph name="shield" /></div><h2>Nothing needs your attention</h2><p>Approval requests will appear here while a response is waiting.</p></div> : <div className="approval-list">{approvals.map((approval) => { const tool = tools.find((item) => item.id === approval.toolId); const disabled = !!busy[approval.toolCallId]; return <article className="approval-card" key={approval.toolCallId}><div className="approval-card-top"><div className="tool-icon"><Glyph name="spark" /></div><div className="approval-title"><h2>{tool?.name ?? approval.toolId}</h2><p>{tool?.description ?? "A registered Kara tool requested permission."}</p></div><span className="pending-pill">Pending</span></div><div className="approval-details"><div><span>TOOL CALL</span><code>{approval.toolCallId}</code></div><div><span>EXPIRES</span><strong>{formatExpiry(approval.expiresAt)}</strong></div></div>{approval.permissions.length > 0 && <div className="permission-list"><span>REQUESTED PERMISSIONS</span><div>{approval.permissions.map((permission) => <code key={permission}>{permission}</code>)}</div></div>}<div className="approval-actions"><span>Approval applies to this call only.</span><div><button className="deny-button" disabled={disabled} onClick={() => onDecide(approval.toolCallId, "deny")}>{disabled ? "Working…" : "Deny"}</button><button className="grant-button" disabled={disabled} onClick={() => onDecide(approval.toolCallId, "approve")}>{disabled ? "Working…" : "Allow once"}</button></div></div></article>; })}</div>}
   </section>;
 }
-function SettingsView({ models, persona, backend, tools, connection }: { models: readonly Model[]; persona: Persona | undefined; backend: { status: string; dependencies: { database: string; providersConfigured: number } } | undefined; tools: readonly Tool[]; connection: StreamConnectionState }) {
+function SettingsView({ models, activeModelId, onSelectModel, persona, backend, tools, connection }: { models: readonly Model[]; activeModelId: string | undefined; onSelectModel: (modelId: string) => void; persona: Persona | undefined; backend: { status: string; dependencies: { database: string; providersConfigured: number } } | undefined; tools: readonly Tool[]; connection: StreamConnectionState }) {
   return <section className="settings-content"><div className="section-kicker">PREFERENCES & STATUS</div><h1>Settings</h1><p className="section-intro">A clear view of the models and services Kara can currently reach.</p>
-    <div className="settings-grid"><article className="settings-card model-card"><div className="card-heading"><div><span className="card-eyebrow">INFERENCE</span><h2>Available models</h2></div><span className="count-chip">{models.length}</span></div><p className="card-description">Model selection is not available in the current backend API. Conversations use the backend’s configured routing policy.</p>{models.length ? <div className="model-list">{models.map((model) => <div className="model-row" key={model.id}><div className="model-mark">{model.displayName.slice(0, 1).toUpperCase()}</div><div className="model-info"><strong>{model.displayName}</strong><span>{model.providerId} · {model.modelType}</span></div><span className={model.availability === "available" ? "availability good" : "availability"}><i />{model.availability}</span><div className="capability-list">{model.verifiedCapabilities.map((capability) => <span key={capability}>{capability.replaceAll("_", " ")}</span>)}</div></div>)}</div> : <div className="inline-empty">No models are registered yet.</div>}</article>
+    <div className="settings-grid"><article className="settings-card model-card"><div className="card-heading"><div><span className="card-eyebrow">INFERENCE</span><h2>Available models</h2></div><span className="count-chip">{models.length}</span></div><p className="card-description">Select an available, admitted model. Vision requests still require verified vision and explicit image support.</p>{models.length ? <div className="model-list">{models.map((model) => <div className="model-row" key={model.id}><div className="model-mark">{model.displayName.slice(0, 1).toUpperCase()}</div><div className="model-info"><strong>{model.displayName}</strong><span>{model.providerId} · {model.modelType}</span></div><button className={activeModelId === model.id ? "secondary-button active-model" : "secondary-button"} type="button" disabled={model.availability !== "available"} onClick={() => onSelectModel(model.id)}>{activeModelId === model.id ? "Active" : "Select"}</button><span className={model.availability === "available" ? "availability good" : "availability"}><i />{model.availability}</span><div className="capability-list">{model.verifiedCapabilities.map((capability) => <span key={capability}>{capability.replaceAll("_", " ")}</span>)}</div></div>)}</div> : <div className="inline-empty">No models are registered yet.</div>}</article>
       <article className="settings-card persona-card"><div className="card-heading"><div><span className="card-eyebrow">IDENTITY</span><h2>About Kara</h2></div><span className="revision-chip">REV {persona?.revision ?? "—"}</span></div>{persona ? <><div className="persona-name"><div className="persona-avatar">k</div><div><strong>{persona.configuration.name}</strong><span>{persona.configuration.identity}</span></div></div><div className="persona-facts"><div><span>COMMUNICATION</span><strong>{persona.configuration.communicationStyle}</strong></div><div><span>TONE</span><strong>{persona.configuration.tone}</strong></div></div><div className="trait-list">{persona.configuration.coreTraits.map((trait) => <span key={trait}>{trait}</span>)}</div><p className="persona-note">Persona changes are managed by the backend. This screen is read-only.</p></> : <div className="inline-empty">Persona information is unavailable.</div>}</article>
       <article className="settings-card status-card"><div className="card-heading"><div><span className="card-eyebrow">LOCAL SERVICES</span><h2>Connection</h2></div><ConnectionDot state={connection} /></div><div className="service-row"><span>Backend API</span><strong className={backend?.status === "healthy" ? "status-good" : ""}>{backend?.status ?? connectionLabel(connection)}</strong></div><div className="service-row"><span>Database</span><strong className={backend?.dependencies.database === "ready" ? "status-good" : ""}>{backend?.dependencies.database ?? "Checking…"}</strong></div><div className="service-row"><span>Configured providers</span><strong>{backend?.dependencies.providersConfigured ?? "—"}</strong></div><div className="service-row"><span>Registered tools</span><strong>{tools.length}</strong></div><div className="service-url"><span>LOCAL ENDPOINT</span><code>{api.baseUrl}</code></div></article></div>
   </section>;
@@ -484,7 +619,14 @@ function Glyph({ name }: { name: "chat" | "shield" | "settings" | "send" | "spar
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
 function ConnectionDot({ state }: { state: StreamConnectionState }) { return <span className={`connection-dot ${state}`} aria-hidden="true" />; }
-function connectionLabel(state: StreamConnectionState): string { return state === "connected" ? "Backend connected" : state === "connecting" ? "Connecting…" : state === "error" ? "Connection interrupted" : "Backend disconnected"; }
+function connectionLabel(state: StreamConnectionState, restReady = false, restInitializing = false): string {
+  if (state === "connected" && restReady) return "Backend connected";
+  if (state === "connected" && restInitializing) return "WebSocket connected · initializing REST";
+  if (state === "connected") return "WebSocket connected · REST unavailable";
+  if (state === "connecting") return "Connecting…";
+  if (state === "error") return "Connection interrupted";
+  return "Backend disconnected";
+}
 function formatTime(value: string): string { const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date); }
 function formatDate(value: string): string { const date = new Date(value); return Number.isNaN(date.getTime()) ? "Unknown date" : new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(date); }
 function formatDateTime(value: string): string { const date = new Date(value); return Number.isNaN(date.getTime()) ? "Unknown" : new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }).format(date); }

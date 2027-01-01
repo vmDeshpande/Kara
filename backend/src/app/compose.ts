@@ -29,6 +29,8 @@ import { VoiceProviderRegistry } from "../voice/voice-provider-registry.js";
 import { VoiceSessionManager } from "../voice/voice-session-manager.js";
 import { OpenAICompatibleVoiceProvider } from "../voice/openai-compatible-voice-provider.js";
 import { WorkflowEngine } from "../workflows/workflow-engine.js";
+import { WorkflowAuthoringService } from "../workflows/authoring-service.js";
+import { ActiveModelManager } from "../models/active-model-manager.js";
 
 export interface CompositionDependencies { readonly orchestrator?: ConversationOrchestrator; }
 
@@ -72,16 +74,18 @@ export function composeBackendServices(config: BackendApplicationConfig, depende
     }
     const scheduler = new ModelScheduler(models, providers);
     const router = new ModelRouter(models, providers, scheduler);
+    const activeModels = new ActiveModelManager(database, models, providers, scheduler);
     const orchestration = dependencies.orchestrator ?? new OrchestrationEngine(models, providers, scheduler, router);
     const tools = createBuiltinToolRegistry();
     const approvals = new ToolApprovalManager();
     const permissionPolicy = new AllowlistedPluginPermissionPolicy(new Map(Object.entries(config.toolPermissionAllowlist).map(([toolId, permissions]) => [toolId, new Set(permissions)])));
     const toolRuntime = new ToolExecutionRuntime(tools, { approvalProvider: approvals, permissionPolicy, requireApproval: (tool) => tool.requiredPermissions.length > 0 });
     const contextBuilder = new ContextBuilder({ maxHistoryMessages: 40, maxContextCharacters: 32_000, historyTruncation: "recent" }, new MemoryContextProvider(memory, config.memoryContext));
+    const activeModelProvider = { getPreferredModelId: () => activeModels.activeModelId };
     const conversationEngine = new ConversationEngine(conversations, persona, contextBuilder, orchestration, {
       maxToolCallsPerTurn: config.conversation.maxToolCallsPerTurn,
       maxToolCallIterations: config.conversation.maxToolCallIterations,
-    }, undefined, toolRuntime, new ToolCatalog(tools));
+    }, undefined, toolRuntime, new ToolCatalog(tools), activeModelProvider);
     const screenCapture = new ScreenCaptureService(new WindowsScreenCaptureProvider(), {
       enabled: config.screenCaptureEnabled,
       maxConcurrent: config.screenCaptureMaxConcurrent,
@@ -112,6 +116,7 @@ export function composeBackendServices(config: BackendApplicationConfig, depende
     });
     const workflows = new WorkflowEngine(database, toolRuntime, { maxConcurrent: config.workflows.maxConcurrent, tickMs: config.workflows.tickMs, maxOutputCharacters: config.workflows.maxOutputCharacters });
     workflows.start();
-    return { database, persona, conversations, conversationEngine, providers, models, scheduler, tools, toolRuntime, approvals, memory, screenCapture, voiceProviders, voice, workflows };
+    const authoring = new WorkflowAuthoringService(database, tools, toolRuntime, workflows.store);
+    return { database, persona, conversations, conversationEngine, providers, models, scheduler, tools, toolRuntime, approvals, memory, screenCapture, voiceProviders, voice, workflows, authoring, activeModels };
   } catch (error) { database.close(); throw error; }
 }

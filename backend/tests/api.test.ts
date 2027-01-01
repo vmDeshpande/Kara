@@ -69,6 +69,14 @@ test("REST API validates requests, paginates, persists messages, exposes safe mo
     assert.equal((await fetch(`${base}/api/v1/conversations/missing`)).status, 404);
     app.services.providers.register(mockProvider());
     app.services.models.register({ id: "local.test", displayName: "Test model", providerId: "test-provider", providerModelId: "test-provider-model", modelType: "language", capabilities: ["conversation"], verifiedCapabilities: ["conversation"], availability: "available", source: "manual" });
+    const activeBefore = await body(await fetch(`${base}/api/v1/models/active`));
+    assert.equal((activeBefore.data as { modelId: string | null }).modelId, null);
+    const selected = await fetch(`${base}/api/v1/models/active`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ modelId: "local.test" }) });
+    assert.equal(selected.status, 200);
+    const activeAfter = await body(await fetch(`${base}/api/v1/models/active`));
+    assert.equal((activeAfter.data as { modelId: string }).modelId, "local.test");
+    const unavailableSelection = await fetch(`${base}/api/v1/models/active`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ modelId: "missing" }) });
+    assert.equal(unavailableSelection.status, 409);
     const modelList = await body(await fetch(`${base}/api/v1/models`));
     assert.equal((modelList.data as Array<Record<string, unknown>>)[0]?.id, "local.test");
     assert.equal(JSON.stringify(modelList).includes("apiKey"), false);

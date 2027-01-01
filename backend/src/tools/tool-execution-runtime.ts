@@ -84,9 +84,10 @@ export class ToolExecutionRuntime {
     } catch (error) {
       const timedOut = error instanceof ToolRegistryError && error.toolCode === "TOOL_TIMEOUT";
       const cancelled = signal?.aborted;
-      set(timedOut ? "timed_out" : cancelled ? "cancelled" : "failed", tool, error instanceof ToolRegistryError ? error.toolCode : "TOOL_EXECUTION_FAILED");
-      this.registry.events.emit(timedOut ? "tool.execution.timed_out" : cancelled ? "tool.execution.cancelled" : "tool.execution.failed", this.#records.get(call.id)!);
-      return fail(timedOut ? error : cancelled ? new ToolRegistryError("TOOL_CANCELLED", "Tool execution was cancelled.", tool.id) : error);
+      const cancelledState = !!cancelled;
+      set(cancelledState ? "cancelled" : timedOut ? "timed_out" : "failed", tool, cancelledState ? "TOOL_CANCELLED" : error instanceof ToolRegistryError ? error.toolCode : "TOOL_EXECUTION_FAILED");
+      this.registry.events.emit(cancelledState ? "tool.execution.cancelled" : timedOut ? "tool.execution.timed_out" : "tool.execution.failed", this.#records.get(call.id)!);
+      return fail(cancelledState ? new ToolRegistryError("TOOL_CANCELLED", "Tool execution was cancelled.", tool.id) : timedOut ? error : error);
     } finally { if (timer) clearTimeout(timer); signal?.removeEventListener("abort", onAbort); if (cancelExecution) signal?.removeEventListener("abort", cancelExecution); if (executionSettled) release(); }
   }
 }

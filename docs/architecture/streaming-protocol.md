@@ -16,6 +16,8 @@ Cancel an active request on that connection:
 
 Server events include `conversation.started`, `assistant.delta`, `tool.call.started`, `approval.required`, `tool.execution.status`, `tool.result.available`, `assistant.completed`, `error`, and `cancelled`. Every response event includes `version`, `requestId`, and `conversationId`; turn and tool events also include their IDs where relevant.
 
+The desktop uses `assistant.completed` (which carries `event.assistantMessage`) as the signal to speak the final assistant text when auto-speak is enabled. It ignores deltas, tool-only events, and empty normalized text, deduplicates by conversation/request ID, and stops playback on cancellation or a new response. Auto-speak is desktop policy; the backend does not produce audio in the conversation stream. See [voice architecture](voice.md) for Kokoro/browser selection, chunking, WAV validation, and hardware limitations.
+
 ```json
 {"version":1,"type":"assistant.delta","requestId":"request_1234","conversationId":"<conversation-id>","turnId":"<turn-id>","text":"The result is "}
 ```

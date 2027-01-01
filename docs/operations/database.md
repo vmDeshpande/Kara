@@ -12,8 +12,8 @@ try {
 }
 ```
 
-This example demonstrates API shape and does not imply application startup exists. `:memory:` is useful for isolated tests. Database open does not wipe an existing file; migration errors and a schema newer than supported fail initialization. Foreign keys and transactions protect related conversation and memory operations.
+This example demonstrates the database/repository construction shape; the current application composition is in `backend/src/app/compose.ts`. `:memory:` is useful for isolated tests. Database open does not wipe an existing file; migration errors and a schema newer than supported fail initialization. Foreign keys and transactions protect related conversation, memory, workflow, and active-setting operations.
 
-The current schema stores conversations, ordered messages, turns, immutable persona revisions, application settings, and separate memory records. See [schema/migration details](migrations.md) and [persistent storage architecture](../architecture/persistent-storage-memory.md).
+The schema stores conversations, ordered messages, turns, immutable persona revisions, application settings (including the active model ID), separate memory records, reminders, workflows, workflow executions/steps, authoring proposals, notifications, and their metadata. See [schema/migration details](migrations.md) and [persistent storage architecture](../architecture/persistent-storage-memory.md).
 
 SQLite data is not encrypted by Kara. Back up and protect the database file and WAL/shm companions according to your operating-system policy.

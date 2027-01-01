@@ -8,15 +8,23 @@
     "backend"
   ],
   "scripts": {
-    "dev": "npm run dev:desktop",
-    "dev:backend": "npm run dev --workspace @kara/backend",
+    "dev": "concurrently -k -n backend,desktop,kokoro -c cyan,magenta,yellow --success all \"npm:dev:backend\" \"npm:dev:desktop\" \"npm:dev:kokoro\"",
+    "dev:backend": "node --env-file=.env ./node_modules/tsx/dist/cli.mjs watch backend/src/server.ts",
     "start:backend": "npm run build --workspace @kara/backend && npm run start --workspace @kara/backend",
     "dev:desktop": "npm run dev --workspace @kara/desktop",
+    "install:kokoro": "node scripts/install-kokoro.mjs",
+    "dev:kokoro": "node scripts/run-kokoro.mjs",
+    "test:kokoro-samples": "node scripts/generate-kokoro-samples.mjs",
+    "bench:kokoro": "node scripts/benchmark-kokoro.mjs",
+    "dev:all": "npm run dev",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present"
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
   }
 }

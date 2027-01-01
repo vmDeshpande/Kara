@@ -46,6 +46,59 @@ The desktop does not retry or resume interrupted requests. A request ID is uniqu
 
 Streaming is incremental. Retry/fallback is configured and restricted; streaming fallback is not attempted after a chunk has been yielded. A provider that ignores abort may continue its own work after the caller stops awaiting it.
 
+## Desktop voice and TTS
+
+```mermaid
+sequenceDiagram
+  participant UI as React desktop
+  participant Capture as Browser/Kokoro input
+  participant STT as Speech recognition
+  participant WS as WebSocket v1
+  participant Engine as ConversationEngine
+  participant TTS as Kokoro or browser TTS
+  UI->>Capture: explicit start recording
+  Capture->>STT: temporary audio buffer
+  STT-->>UI: transcript
+  UI->>WS: conversation.send(requestId, text)
+  WS->>Engine: stream with AbortSignal
+  Engine-->>WS: text/tool/approval/completion events
+  WS-->>UI: assistant.completed with final message
+  alt autoSpeak enabled
+    UI->>TTS: synthesize final message
+    TTS-->>UI: audio (Kokoro WAV or browser utterance)
+    UI->>UI: play; stop/cancel aborts playback
+  end
+```
+
+Voice input uses the same conversation pipeline and tool/approval policy as text. Kokoro is a localhost sidecar and is preferred when healthy; otherwise browser SpeechSynthesis is used. Kokoro synthesis is full-WAV per request, not first-audio streaming.
+
+## Active model selection and workflow proposals
+
+```mermaid
+sequenceDiagram
+  participant UI as React desktop
+  participant API as Backend REST
+  participant AM as ActiveModelManager
+  participant Registry as Model registry
+  participant Auth as WorkflowAuthoringService
+  participant Store as Workflow/proposal store
+  UI->>API: PUT /models/active {modelId}
+  API->>AM: select(modelId)
+  AM->>Registry: validate model/provider/resources
+  AM-->>API: selected model or error
+  API-->>UI: updated active model
+  UI->>API: POST /workflow-authoring/interpret
+  API->>Auth: recognize/revalidate intent
+  Auth-->>API: pending proposal or informational result
+  API-->>UI: proposal preview
+  UI->>API: POST /workflow-proposals/:id/confirm
+  API->>Auth: revalidate and persist artifact
+  Auth-->>API: proposal/artifact
+  API-->>UI: persisted reminder/workflow
+```
+
+The active model is a preference; required capabilities are rechecked at routing. Workflow proposals expire and are revalidated before confirmation; model output is never executed directly.
+
 ## Plugin lifecycle
 
 ```mermaid

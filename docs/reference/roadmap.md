@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–12 represent the completed project foundation, backend API, desktop workflow, and user-controlled memory experience described in [CHANGELOG.md](../../CHANGELOG.md). Completion means the documented components are implemented, not that the overall product is production-ready.
+Milestones 1–18 represent the completed project foundation, backend API, desktop workflow, explicit memory management, vision/screen-observation contracts, voice interface, workflow authoring, system integration, active-model selection, and the local Kokoro voice sidecar described in [CHANGELOG.md](../../CHANGELOG.md). Completion means the documented components are implemented, not that the overall product is production-ready.
 
 ## Implemented foundation
 
@@ -14,11 +14,14 @@ Milestones 1–12 represent the completed project foundation, backend API, deskt
 8. SQLite persistence and explicit long-term memory with FTS5 retrieval and optional context integration.
 9. Secure in-process tool registry/runtime, one-shot approval lifecycle, built-in tools, and bounded streaming/non-streaming conversation tool cycles.
 10. Composed local backend application with validated REST endpoints, WebSocket streaming protocol v1, centralized configuration, and controlled shutdown.
-11. React desktop conversation shell with persisted history, streaming responses, approvals, and read-only settings for models, persona, and local service health.
+11. React desktop conversation shell with persisted history, streaming responses, approvals, active-model selection, workflows/reminders, push-to-talk voice, vision observation, and status/persona views.
 12. User-controlled memory library with paginated CRUD/search, credential-pattern screening, and opt-in bounded context retrieval.
 13. Explicit native/browser screen capture, bounded transient image attachments, verified model image routing, and a desktop visual observation view.
 14. Push-to-talk microphone capture, provider-neutral STT/TTS contracts, browser speech fallbacks, optional compatible voice providers, spoken responses, interruption, and desktop voice controls.
 15. Persistent reminders, bounded scheduled workflows, existing-tool coordination, one-shot approval reuse, execution history, in-app notifications, recovery, and desktop workflow/reminder views.
+16. Conversational reminder/workflow proposal authoring, explicit confirmation, DST-safe IANA scheduling, interrupted execution review, and safe rerun controls.
+17. Repository-wide system integration, active model selection, lifecycle cleanup, end-to-end validation, and hardware verification.
+18. Local Kokoro-82M TTS sidecar with five female English voices, unified backend/desktop/sidecar startup, desktop Kokoro provider and settings, browser fallback, and documented CPU latency/memory measurements.
 
 ## Future work
 

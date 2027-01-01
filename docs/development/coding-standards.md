@@ -24,4 +24,18 @@ Validate configuration before constructing/registering components. Use `KaraErro
 
 Use descriptive subsystem names and keep source files near their owning subsystem. Tests use `*.test.ts`. Avoid speculative general-purpose layers until more than one concrete consumer needs them.
 
-See [error handling](error-handling.md) and [testing](testing.md).
+## Voice, Kokoro, and workflows
+
+- Keep browser capture, recognition, synthesis, and Kokoro HTTP calls behind provider interfaces. Validate WAV/RIFF responses and localhost base URLs in the Kokoro client; do not add non-local Kokoro endpoints by default.
+- Treat audio and transcripts as transient unless an explicit configured provider or persisted artifact is required. Do not log audio, transcripts, or full prompts; do not persist transcripts in ordinary conversation messages.
+- Preserve cancellation and AbortSignal behavior across recording, transcription, synthesis, playback, and HTTP requests. Chunked Kokoro delivery is not first-audio streaming; do not document or design around it as if it were.
+- Workflow proposals are untrusted model/output-derived input. Revalidate tools, Zod inputs, dependencies, permissions, schedules, step counts, and expiry before confirmation; never execute model output directly. Enforce the existing runtime, concurrency, duration, and output bounds.
+- Active-model selection is a persisted routing preference. Validate it at selection time and recheck required capabilities at routing time; never let it bypass vision, tool-calling, or other hard constraints.
+
+## Kokoro and test boundaries
+
+- Keep the Kokoro sidecar CPU-only and localhost-bound; serialize synthesis and preserve the one-model/one-pipeline constraint.
+- Prefer fake `fetch`, fake audio players, and fake Web Speech globals in automated tests. Do not require a live model, microphone, or physical speaker in the default test suite; reserve real hardware checks for manual verification.
+- Keep generated Kokoro samples/benchmarks out of version control; regenerate them with the documented scripts.
+
+See [error handling](error-handling.md), [testing](testing.md), and [Kokoro benchmarks](kokoro-benchmarks.md).

@@ -13,6 +13,8 @@ import type { ScreenCaptureService } from "../observation/screen-capture-service
 import type { VoiceProviderRegistry } from "../voice/voice-provider-registry.js";
 import type { VoiceSessionManager } from "../voice/voice-session-manager.js";
 import type { WorkflowEngine } from "../workflows/workflow-engine.js";
+import type { WorkflowAuthoringService } from "../workflows/authoring-service.js";
+import type { ActiveModelManager } from "../models/active-model-manager.js";
 
 export interface BackendServices {
   readonly database: KaraDatabase;
@@ -30,4 +32,6 @@ export interface BackendServices {
   readonly voiceProviders: VoiceProviderRegistry;
   readonly voice: VoiceSessionManager;
   readonly workflows: WorkflowEngine;
+  readonly authoring: WorkflowAuthoringService;
+  readonly activeModels: ActiveModelManager;
 }

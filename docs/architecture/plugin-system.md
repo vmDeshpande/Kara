@@ -14,6 +14,6 @@ Manifests declare permission strings such as `filesystem:read`. `AllowlistedPlug
 
 ## Specialized contracts
 
-The shared plugin lifecycle is used by model, tool, memory, vision, and voice plugin interfaces. Those interfaces define subsystem-specific operations; the presence of a contract does not mean tool execution, vision, or voice functionality is implemented. The persistent memory plugin is the current concrete memory adapter.
+The shared plugin lifecycle is used by model, tool, memory, vision, and voice plugin interfaces. Those interfaces define subsystem-specific operations; the presence of a contract does not mean tool execution, vision, or voice functionality is implemented. The persistent memory plugin is the current concrete memory adapter. The Kokoro-82M sidecar is a separate local service, not a plugin, and the desktop voice client is UI-level rather than a backend plugin.
 
 Related: [manifest reference](../plugins/plugin-manifest.md), [plugin creation](../plugins/creating-plugins.md), [security policy](../../SECURITY.md).

@@ -21,7 +21,7 @@ flowchart LR
   MemoryRepo --> SQLite
 ```
 
-The graph is conceptual; source-level imports are the authority. There is no runtime top-level composition root yet.
+The graph is conceptual; source-level imports are the authority. `backend/src/app/compose.ts` is the current application composition root and wires the database, services, registries, orchestration, tools, workflows, voice, and observation; `BackendApplication` owns the HTTP/WebSocket lifecycle.
 
 ## Identity, model, and provider boundaries
 
@@ -33,7 +33,7 @@ Manifest discovery reads and validates metadata without importing JavaScript. Th
 
 ## Persistence boundary
 
-`ConversationStore`, persona revision repository, and memory repository/retriever allow service code to operate through contracts. SQLite implementations are selected explicitly by composition helpers. This repository does not yet have a service boot sequence that chooses data paths from environment configuration.
+`ConversationStore`, persona revision repository, memory repository/retriever, workflow/reminder stores, proposal store, and execution-step stores allow service code to operate through contracts. SQLite implementations are selected explicitly by composition helpers. `KaraDatabase` and `composeBackendServices` provide the application startup path, including environment-driven data paths and migration execution.
 
 ## Design constraints
 
@@ -41,6 +41,9 @@ Manifest discovery reads and validates metadata without importing JavaScript. Th
 - No automatic capability inference from model names.
 - No automatic conversion of all messages into memory.
 - Tool execution, vision/screen-observation, push-to-talk voice, reminders, and bounded workflows are implemented; wake-word/always-listening and autonomous computer control are not.
+- Active-model selection is a persisted routing preference, not a per-conversation model override or capability bypass.
+- Workflow/reminder requests from conversation text create proposals that require explicit confirmation; model output is never executed directly.
+- The optional Kokoro sidecar is a separate localhost CPU process; browser synthesis remains the fallback when it is unavailable.
 - No claims of local encryption, process isolation, or complete offline operation.
 
 See [limitations](../reference/limitations.md) for the current product boundary.

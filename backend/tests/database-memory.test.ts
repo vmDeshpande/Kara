@@ -21,11 +21,11 @@ const testDatabases = new Set<KaraDatabase>();
 test("database initializes versioned schema, survives reopen, and closes explicitly", () => withTempDatabase(async (path) => {
   const first = new KaraDatabase({ databasePath: path, busyTimeoutMs: 1000 }).open();
   assert.equal(first.isOpen, true);
-  assert.equal(Number(first.client.pragma("user_version", { simple: true })), 2);
+  assert.equal(Number(first.client.pragma("user_version", { simple: true })), 3);
   first.close();
   assert.equal(first.isOpen, false);
   const second = new KaraDatabase({ databasePath: path, busyTimeoutMs: 1000 }).open();
-  assert.equal(Number(second.client.pragma("user_version", { simple: true })), 2);
+  assert.equal(Number(second.client.pragma("user_version", { simple: true })), 3);
   second.close();
 }));
 

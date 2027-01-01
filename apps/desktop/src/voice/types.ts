@@ -25,9 +25,21 @@ export interface SpeechToTextProvider {
   dispose(): void;
 }
 
+export type VoiceEngine = "kokoro" | "browser";
+
+export interface SpeechSynthesisOptions {
+  readonly voiceId?: string | undefined;
+  readonly speed?: number | undefined;
+  readonly language?: string | undefined;
+  readonly pitch?: number | undefined;
+  readonly volume?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
 export interface TextToSpeechProvider {
-  readonly name: "browser-synthesis";
+  readonly name: string;
   readonly voices: readonly SpeechSynthesisVoice[];
-  synthesize(text: string, options?: { readonly voiceId?: string; readonly speed?: number; readonly signal?: AbortSignal }): Promise<{ readonly stop: () => void; readonly completed: Promise<void> }>;
+  synthesize(text: string, options?: SpeechSynthesisOptions): Promise<{ readonly stop: () => void; readonly completed: Promise<void> }>;
   stop(): void;
+  onVoicesChanged?(callback: (voices: readonly SpeechSynthesisVoice[]) => void): () => void;
 }

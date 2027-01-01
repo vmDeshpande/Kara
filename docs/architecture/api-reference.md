@@ -30,6 +30,8 @@ Visual messages may add an `images` array containing PNG/JPEG base64 data, width
 
 - `GET /api/v1/models` lists registered public model fields.
 - `GET /api/v1/models/available` lists currently admissible models.
+- `GET /api/v1/models/active` reports the persisted active model (`modelId` and optional `model`).
+- `PUT /api/v1/models/active` selects `{ "modelId": "..." }` after availability/provider/resource validation. It returns the selected model and updates the persisted preference.
 - `GET /api/v1/models/:id` retrieves a registered model.
 - `GET /api/v1/tools` and `GET /api/v1/tools/:id` expose registered tool metadata, required permissions, and availability. Executable implementations and runtime configuration are never returned.
 
@@ -75,8 +77,16 @@ Voice routes require a configured backend provider for STT/TTS. Browser speech r
 - `GET /api/v1/workflows/:id/executions`
 - `GET /api/v1/notifications`
 - `POST /api/v1/notifications/:id/read`
+- `POST /api/v1/workflow-authoring/interpret` with `{ "text": "...", "timezone": "...", "conversationId": "..." }`.
+- `GET /api/v1/workflow-proposals` and `GET /api/v1/workflow-proposals/:id` list/read pending or known proposals.
+- `POST /api/v1/workflow-proposals/:id/confirm` revalidates and persists the proposed reminder or workflow; it returns the proposal and artifact when successful.
+- `POST /api/v1/workflow-proposals/:id/reject` rejects a pending proposal.
+- `GET /api/v1/workflows/interrupted`
+- `POST /api/v1/workflows/:id/acknowledge-interruption`
+- `POST /api/v1/workflows/:id/rerun-safe`
+- `GET /api/v1/workflow-executions/:id/steps`
 
-Reminder creation requires a timezone and ISO date/time. Workflow creation requires a name, timezone, and bounded tool steps.
+Reminder creation requires a timezone and ISO date/time. Workflow creation requires a name, timezone, and bounded tool steps. Proposals expire after 10 minutes; confirmation revalidates tool names, Zod inputs, dependencies, permissions, schedules, step counts, and expiry.
 
 ## Approvals
 

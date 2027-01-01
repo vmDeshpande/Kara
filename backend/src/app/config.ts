@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { ModelDefinitionSchema } from "../config/schemas/model.schema.js";
 import { PersonaConfigurationSchema } from "../config/schemas/persona.schema.js";
+import { DEFAULT_PERSONA } from "../persona/default-persona.js";
 import { InferenceProviderConfigurationSchema } from "../config/schemas/provider.schema.js";
 import { MemoryContextConfigurationSchema } from "../config/schemas/memory.schema.js";
 import { InvalidConfigurationError } from "../core/errors/index.js";
@@ -81,7 +82,7 @@ export function loadApplicationConfig(environment: BackendEnvironment = process.
       },
       toolPermissionAllowlist: jsonEnv(environment.KARA_TOOL_PERMISSION_ALLOWLIST_JSON, {}),
       memoryContext: jsonEnv(environment.KARA_MEMORY_CONTEXT_JSON, { enabled: false }),
-      persona: jsonEnv(environment.KARA_PERSONA_JSON, defaultPersona),
+      persona: jsonEnv(environment.KARA_PERSONA_JSON, DEFAULT_PERSONA),
       providers: jsonEnv(environment.KARA_PROVIDERS_JSON, []),
       models: jsonEnv(environment.KARA_MODELS_JSON, []),
     });
@@ -101,8 +102,3 @@ function booleanEnv(raw: string | undefined, fallback: boolean): boolean {
   throw new Error("invalid boolean environment value");
 }
 function jsonEnv<T>(raw: string | undefined, fallback: T): T { return raw === undefined ? fallback : JSON.parse(raw) as T; }
-
-const defaultPersona = {
-  name: "Kara", identity: "A local personal assistant controlled by its user.", coreTraits: ["Thoughtful", "Clear"], communicationStyle: "Plain and precise", tone: "Warm and direct",
-  behavioralGuidelines: ["Be honest about capabilities."], responsePreferences: ["Lead with the answer."], boundaries: ["Do not claim unsupported actions."], languagePreferences: ["English"], defaultInteractionStyle: "Conversational",
-};

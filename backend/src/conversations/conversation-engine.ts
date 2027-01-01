@@ -46,6 +46,7 @@ export class ConversationEngine {
     private readonly now: () => Date = () => new Date(),
     private readonly toolRuntime?: ToolExecutionRuntime,
     private readonly toolCatalog?: ToolCatalog,
+    private readonly activeModelProvider?: { readonly getPreferredModelId: () => string | undefined },
   ) {
     const parsed = ConversationConfigurationSchema.safeParse(configuration);
     if (!parsed.success) throw new InvalidConfigurationError("conversation-engine", "Conversation engine configuration is invalid.");
@@ -205,7 +206,7 @@ export class ConversationEngine {
   }
 
   private async buildContext(started: Awaited<ReturnType<ConversationManager["beginTurn"]>>, request: ConversationTurnRequest): Promise<ContextBuildResult> {
-    const persona = this.persona.getRevision(started.conversation.personaRevision);
+    const persona = this.persona.getPersonaForRevision(started.conversation.personaRevision);
     if (!persona) throw new InvalidConfigurationError("conversation-engine", "Conversation persona revision is unavailable.");
     return this.contextBuilder.build({ conversationId: started.conversation.id, persona, history: started.history, currentUserMessage: request.content.trim() || "Please analyze the attached image.", ...(request.images?.length ? { images: request.images } : {}), ...(request.requestInstructions === undefined ? {} : { requestInstructions: request.requestInstructions }) });
   }
@@ -220,7 +221,10 @@ export class ConversationEngine {
       ...(input.images?.length ? { imageCount: input.images.length } : {}),
       ...(input.images?.length ? { imageFormats: [...new Set(input.images.map((image) => image.mediaType))] } : {}),
       preferredCapabilities: [...(input.preferredCapabilities ?? settings.preferredCapabilities)],
-      preferredModelIds: [...(input.preferredModelIds ?? settings.preferredModelIds)],
+      preferredModelIds: uniqueModelIds([
+        ...(input.preferredModelIds ?? settings.preferredModelIds),
+        ...(this.activeModelProvider?.getPreferredModelId() ? [this.activeModelProvider.getPreferredModelId()!] : []),
+      ]),
       preferredProviderIds: [...(input.preferredProviderIds ?? settings.preferredProviderIds)],
       ...((input.temperature ?? settings.temperature) === undefined ? {} : { temperature: input.temperature ?? settings.temperature }),
       ...((input.maxOutputTokens ?? settings.maxOutputTokens) === undefined ? {} : { maxOutputTokens: input.maxOutputTokens ?? settings.maxOutputTokens }),
@@ -272,6 +276,10 @@ function diagnostics(result: OrchestrationResult, context: ContextBuildResult, s
 function normalizeError(error: unknown): KaraError {
   if (error instanceof KaraError) return error;
   return new KaraError("Conversation operation failed.", "ORCHESTRATION_FAILED", { component: "conversation-engine" });
+}
+
+function uniqueModelIds(values: readonly (string | undefined)[]): string[] {
+  return [...new Set(values.filter((value): value is string => typeof value === "string" && value.length > 0))];
 }
 
 function manageStream(create: (signal: AbortSignal) => AsyncIterable<ConversationStreamEvent>, parent?: AbortSignal): AsyncIterableIterator<ConversationStreamEvent> {

@@ -9,6 +9,7 @@ import type { ModelDefinition } from "../core/types/index.js";
 import type { BackendApplicationConfig } from "../app/config.js";
 import type { BackendServices } from "../app/services.js";
 import { ReminderCreateSchema, ReminderUpdateSchema, WorkflowCreateSchema, WorkflowUpdateSchema } from "../workflows/schemas.js";
+import { ProposalParseSchema } from "../workflows/authoring-schemas.js";
 
 export interface ApiLogger { info?(message: string, fields?: Readonly<Record<string, string | number>>): void; warn?(message: string, fields?: Readonly<Record<string, string | number>>): void; error?(message: string, fields?: Readonly<Record<string, string | number>>): void; }
 export function createHttpApplication(services: BackendServices, config: BackendApplicationConfig, logger: ApiLogger = console, shuttingDown: () => boolean = () => false): express.Express {
@@ -67,6 +68,15 @@ export function createHttpApplication(services: BackendServices, config: Backend
   }));
 
   api.get("/models", (_request, response) => ok(response, services.models.list().map(publicModel)));
+  api.get("/models/active", (_request, response) => ok(response, {
+    modelId: services.activeModels.activeModelId ?? null,
+    model: services.activeModels.getActive() ? publicModel(services.activeModels.getActive()!) : null,
+  }));
+  api.put("/models/active", route(async (request, response) => {
+    const body = parseBody(z.object({ modelId: z.string().trim().min(1).max(128) }).strict(), request.body);
+    const model = services.activeModels.select(body.modelId);
+    ok(response, { modelId: model.id, model: publicModel(model) });
+  }));
   api.get("/models/available", (_request, response) => ok(response, services.models.list().filter((model) => model.availability === "available" && services.scheduler.assessLoad(model.id).admissible).map((model) => ({ ...publicModel(model), available: true }))));
   api.get("/models/:id", (request, response) => { const model = services.models.get(idParam(request)); if (!model) throw new HttpProblem(404, "MODEL_NOT_FOUND", "Model was not found."); ok(response, publicModel(model)); });
   api.get("/screen-capture/status", (_request, response) => ok(response, {
@@ -144,6 +154,28 @@ export function createHttpApplication(services: BackendServices, config: Backend
     const result = await services.voice.synthesize(synthesizeRequest, signal ? { signal } : {});
     ok(response, { data: Buffer.from(result.data).toString("base64"), mediaType: result.mediaType, ...(result.durationMs === undefined ? {} : { durationMs: result.durationMs }) });
   }));
+  api.post("/workflow-authoring/interpret", route(async (request, response) => {
+    const body = parseBody(ProposalParseSchema, request.body);
+    const timezone = body.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const interpreted = services.authoring.interpret(body.text, timezone, body.conversationId);
+    ok(response, interpreted);
+  }));
+  api.get("/workflow-proposals", (_request, response) => ok(response, { items: services.authoring.proposals.list() }));
+  api.get("/workflow-proposals/:id", (request, response) => {
+    const proposal = services.authoring.proposals.get(idParam(request));
+    if (!proposal) throw new HttpProblem(404, "PROPOSAL_NOT_FOUND", "Proposal was not found.");
+    ok(response, proposal);
+  });
+  api.post("/workflow-proposals/:id/confirm", (request, response) => {
+    const result = services.authoring.confirm(idParam(request));
+    if (result.error) throw new HttpProblem(result.proposal.status === "expired" ? 410 : 409, "PROPOSAL_INVALID", result.error);
+    ok(response, result);
+  });
+  api.post("/workflow-proposals/:id/reject", (request, response) => {
+    const proposal = services.authoring.reject(idParam(request));
+    if (!proposal) throw new HttpProblem(404, "PROPOSAL_NOT_FOUND", "Proposal was not found.");
+    ok(response, proposal);
+  });
   api.get("/reminders", (_request, response) => ok(response, { items: services.workflows.store.listReminders() }));
   api.post("/reminders", route(async (request, response) => {
     const body = parseBody(ReminderCreateSchema, request.body);
@@ -223,6 +255,7 @@ export function createHttpApplication(services: BackendServices, config: Backend
     });
     ok(response, workflow, 201);
   }));
+  api.get("/workflows/interrupted", (_request, response) => ok(response, { items: services.workflows.interruptedWorkflows() }));
   api.get("/workflows/:id", (request, response) => {
     const workflow = services.workflows.store.getWorkflow(idParam(request));
     if (!workflow) throw new HttpProblem(404, "WORKFLOW_NOT_FOUND", "Workflow was not found.");
@@ -272,6 +305,16 @@ export function createHttpApplication(services: BackendServices, config: Backend
     response.status(204).end();
   });
   api.get("/workflows/:id/executions", (request, response) => ok(response, { items: services.workflows.store.listExecutions(idParam(request)) }));
+  api.post("/workflows/:id/acknowledge-interruption", (request, response) => {
+    const workflow = services.workflows.acknowledgeInterrupted(idParam(request));
+    if (!workflow) throw new HttpProblem(404, "INTERRUPTION_NOT_FOUND", "Interrupted workflow was not found.");
+    ok(response, workflow);
+  });
+  api.post("/workflows/:id/rerun-safe", route(async (request, response) => {
+    try { ok(response, await services.workflows.rerunSafely(idParam(request))); }
+    catch (error) { throw new HttpProblem(409, "WORKFLOW_RETRY_REQUIRES_REVIEW", error instanceof Error ? error.message : "Workflow cannot be safely rerun."); }
+  }));
+  api.get("/workflow-executions/:id/steps", (request, response) => ok(response, { items: services.workflows.store.listExecutionSteps(idParam(request)) }));
   api.get("/notifications", (_request, response) => ok(response, { items: services.workflows.store.listNotifications() }));
   api.post("/notifications/:id/read", (request, response) => {
     if (!services.workflows.store.markNotificationRead(idParam(request))) throw new HttpProblem(404, "NOTIFICATION_NOT_FOUND", "Notification was not found.");
@@ -306,6 +349,9 @@ export function createHttpApplication(services: BackendServices, config: Backend
     if (error instanceof HttpProblem) return fail(response, error.status, error.code, error.message);
     if (error instanceof InvalidConfigurationError) return fail(response, 400, "INVALID_REQUEST", error.message);
     if (error instanceof KaraError && error.code === "CONVERSATION_NOT_FOUND") return fail(response, 404, error.code, "Conversation was not found.");
+    if (error instanceof KaraError && error.code === "MODEL_UNAVAILABLE") return fail(response, 409, error.code, "The selected model is unavailable.");
+    if (error instanceof KaraError && error.code === "PROVIDER_CONNECTION_FAILED") return fail(response, 503, error.code, "The selected model provider is unavailable.");
+    if (error instanceof KaraError && error.code === "RESOURCE_BUDGET_EXCEEDED") return fail(response, 409, error.code, "The selected model exceeds the current resource budget.");
     if (error instanceof KaraError && error.code === "INVALID_TURN_STATE") return fail(response, 409, error.code, "Conversation turn conflicts with its current state.");
     if (error instanceof KaraError && error.code === "SCREEN_CAPTURE_PERMISSION_DENIED") return fail(response, 403, error.code, "Screen capture is disabled by backend configuration.");
     if (error instanceof KaraError && error.code === "SCREEN_CAPTURE_UNAVAILABLE") return fail(response, 501, error.code, "Native Windows screen capture is unavailable.");

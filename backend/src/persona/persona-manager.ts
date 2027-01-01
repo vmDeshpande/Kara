@@ -1,5 +1,6 @@
 import { InvalidConfigurationError } from "../core/errors/index.js";
 import { PersonaConfigurationSchema, type PersonaConfiguration } from "../config/schemas/persona.schema.js";
+import { isLegacyPersona } from "./default-persona.js";
 
 export interface PersonaSnapshot {
   readonly revision: number;
@@ -41,6 +42,9 @@ export class PersonaManager {
       }
       if (!this.#revisions.has(persisted.activeRevision)) throw new InvalidConfigurationError("persona", "Active persisted persona revision is missing.");
       this.#activeRevision = persisted.activeRevision;
+      const active = this.#revisions.get(this.#activeRevision) as PersonaSnapshot;
+      if (isLegacyPersona(active.configuration)) this.#store(initialConfiguration);
+      return;
     } else {
       const parsed = PersonaConfigurationSchema.safeParse(initialConfiguration);
       if (!parsed.success) throw new InvalidConfigurationError("persona", "Persona configuration is invalid.");
@@ -55,6 +59,13 @@ export class PersonaManager {
   getRevision(revision: number): PersonaSnapshot | undefined {
     const snapshot = this.#revisions.get(revision);
     return snapshot ? cloneSnapshot(snapshot) : undefined;
+  }
+
+  getPersonaForRevision(revision: number): PersonaSnapshot | undefined {
+    const pinned = this.getRevision(revision);
+    if (!pinned) return undefined;
+    if (isLegacyPersona(pinned.configuration)) return this.getActivePersona();
+    return pinned;
   }
 
   updateConfiguration(configuration: PersonaConfiguration): PersonaSnapshot {

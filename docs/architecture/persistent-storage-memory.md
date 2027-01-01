@@ -4,11 +4,17 @@
 
 `KaraDatabase` owns a `better-sqlite3` connection and Drizzle ORM handle. Construct it with an explicit `databasePath` (or `:memory:` in tests) and call `open()` during application composition, before creating persistent repositories. It creates parent directories when needed, enables foreign keys and a busy timeout, uses WAL for file databases, and applies versioned migrations transactionally. It does not drop or replace an existing database. Unsupported/newer schemas and migration errors fail initialization. Call `close()` or `shutdown()` at application shutdown.
 
-The current migration creates conversation, message, turn, persona revision, settings, and memory tables plus the FTS5 index and synchronization triggers. `schemaVersion` reports SQLite's `user_version`. The SQL migration list is the source of migration execution; Drizzle table definitions provide typed query access. There is no automatic schema recreation or destructive reset path.
+The current migration set creates conversation, message, turn, persona revision, settings, and memory tables plus the FTS5 index and synchronization triggers; migrations 2 and 3 add reminders, workflows, workflow executions, execution steps, notifications, and workflow authoring proposals. `schemaVersion` reports SQLite's `user_version`. The SQL migration list is the source of migration execution; Drizzle table definitions provide typed query access for the core entities. There is no automatic schema recreation or destructive reset path.
 
 Use `createPersistentPersonaManager()` and `createPersistentConversationManager()` with the same open database to assemble persistent conversation services. Database initialization remains explicit and separate from server or assistant startup.
 
 ## Conversations and persona revisions
+
+## Workflows, reminders, proposals, and active model
+
+Migrations 2 and 3 add `reminders`, `workflows`, `workflow_executions`, `workflow_execution_steps`, `workflow_notifications`, and `workflow_authoring_proposals`. Reminders/workflows store timezone, recurrence/definition, state, due/next-run times, execution status, approval references, outcomes/errors, and notification/read state. Authoring proposals store their kind, payload, explanation, expiry, confirmation state, and artifact ID. Workflow execution steps store per-step status, approval references, outcomes/errors, timestamps, and retryability.
+
+`application_settings` also stores the persisted active model ID under `active_model_id`. `ActiveModelManager` reads it at startup and validates selections for registration, availability, provider presence, and resource admission. It does not store model credentials or bypass required capabilities.
 
 `SQLiteConversationStore` implements the existing `ConversationStore`. Message sequence is unique per conversation and assigned inside a transaction. Starting a turn writes its user message and turn together; successful finalization writes the assistant message and completed turn together. Failed and cancelled turns are preserved. Foreign keys cascade conversation deletion to messages and turns and clear optional memory source references. Duplicate message IDs are rejected by SQLite.
 

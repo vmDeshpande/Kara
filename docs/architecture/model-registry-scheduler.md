@@ -32,6 +32,10 @@ modelRegistry.register({
 
 LRU eviction is the default policy. It chooses the least recently touched loaded model without leases, with model ID as a deterministic tie-breaker. Set `evictionPolicy: "none"` to reject admission rather than evict. Failed unloads retain conservative resource reservations and can be retried.
 
+## Active model selection
+
+`ActiveModelManager` persists one Kara model ID in `application_settings` under `active_model_id` and exposes `GET /api/v1/models/active` and `PUT /api/v1/models/active`. Selection is validated for provider registration, model availability, and resource admission. The selected model is included by the conversation engine as a preferred model ID; `ModelRouter` still enforces required capabilities and can select another admissible model when the preference is unavailable or insufficient. The UI does not add a per-conversation selector, and selection never bypasses vision, tool-calling, or other hard constraints.
+
 ## Resource budgeting and limitations
 
 The scheduler accepts optional RAM, VRAM, CPU-core, and maximum-loaded-model limits. RAM, VRAM, and CPU values are configured estimates and are not live telemetry. If a finite dimension budget is configured, a model without an estimate for that dimension is treated as unknown and rejected for admission. Requirements larger than a configured budget are rejected. With no resource dimension configured, those dimensions are not admission-controlled; `maxLoadedModels` can still be used independently.

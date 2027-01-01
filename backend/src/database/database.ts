@@ -163,6 +163,40 @@ const MIGRATIONS: readonly Migration[] = [{
       metadata TEXT
     );
   `,
+}, {
+  version: 3,
+  name: "workflow-authoring-proposals-and-recovery",
+  sql: `
+    CREATE TABLE workflow_authoring_proposals (
+      id TEXT PRIMARY KEY NOT NULL,
+      conversation_id TEXT,
+      kind TEXT NOT NULL CHECK(kind IN ('create_reminder','create_workflow','edit_reminder','complete_reminder','delete_reminder','cancel_workflow','enable_workflow','disable_workflow')),
+      status TEXT NOT NULL CHECK(status IN ('pending','confirmed','rejected','expired')),
+      payload TEXT NOT NULL,
+      explanation TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      confirmed_at INTEGER,
+      artifact_id TEXT
+    );
+    CREATE INDEX workflow_authoring_proposals_status_idx ON workflow_authoring_proposals(status, expires_at);
+    CREATE TABLE workflow_execution_steps (
+      id TEXT PRIMARY KEY NOT NULL,
+      execution_id TEXT NOT NULL REFERENCES workflow_executions(id) ON DELETE CASCADE,
+      step_id TEXT NOT NULL,
+      step_index INTEGER NOT NULL,
+      tool_name TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pending','running','completed','failed','cancelled','uncertain')),
+      approval_ref TEXT,
+      outcome TEXT,
+      error TEXT,
+      started_at INTEGER,
+      completed_at INTEGER,
+      retryability TEXT NOT NULL CHECK(retryability IN ('safe','review','unsafe'))
+    );
+    CREATE INDEX workflow_execution_steps_execution_idx ON workflow_execution_steps(execution_id, step_index);
+  `,
 }];
 
 export class KaraDatabase {
