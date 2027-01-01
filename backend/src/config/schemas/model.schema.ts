@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MODEL_CAPABILITIES, MODEL_TYPES } from "../../core/types/index.js";
+import { VisionImagesSchema } from "../../vision/image-input.js";
 
 export const ModelConfigurationSchema = z.object({
   id: z.string().min(1),
@@ -11,6 +12,10 @@ export const ModelConfigurationSchema = z.object({
     message: "Model capabilities must be unique.",
   }),
   contextWindow: z.number().int().positive().optional(),
+  imageInput: z.boolean().optional(),
+  multipleImageInput: z.boolean().optional(),
+  supportedImageFormats: z.array(z.enum(["image/png", "image/jpeg"])).optional(),
+  maxImages: z.number().int().positive().max(4).optional(),
   resourceRequirements: z.object({
     ramBytes: z.number().positive().optional(),
     vramBytes: z.number().positive().optional(),
@@ -53,6 +58,7 @@ export const ModelRequestSchema = z.object({
     content: z.string(),
     name: z.string().optional(),
     toolCallId: z.string().min(1).optional(),
+    images: VisionImagesSchema,
   })).min(1),
   requiredCapabilities: z.array(z.enum(MODEL_CAPABILITIES)).optional(),
   tools: z.array(z.object({

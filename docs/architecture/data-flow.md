@@ -1,6 +1,6 @@
 # Data flow
 
-These diagrams describe implemented service interactions. The desktop-to-backend API link is still future work.
+These diagrams describe implemented service interactions, including the desktop-to-backend API boundary.
 
 ## Model inference request lifecycle
 
@@ -22,6 +22,27 @@ sequenceDiagram
   Orchestrator->>Scheduler: release lease (success/failure/cancel)
   Orchestrator-->>Caller: result/stream and diagnostics
 ```
+
+## Desktop conversation request
+
+```mermaid
+sequenceDiagram
+  participant UI as React desktop
+  participant REST as REST API
+  participant WS as WebSocket v1
+  participant Engine as ConversationEngine
+  participant Store as ConversationManager / SQLite
+  UI->>REST: create/list/load conversation
+  REST->>Store: persist or read conversation state
+  UI->>WS: conversation.send(requestId, conversationId, content)
+  WS->>Engine: stream with AbortSignal
+  Engine->>Store: persist user and completed assistant/tool messages
+  Engine-->>WS: text/tool/approval/completion events
+  WS-->>UI: structured v1 events for this request
+  UI->>WS: conversation.cancel(requestId), when requested
+```
+
+The desktop does not retry or resume interrupted requests. A request ID is unique within the backend process lifetime, not durable across restart.
 
 Streaming is incremental. Retry/fallback is configured and restricted; streaming fallback is not attempted after a chunk has been yielded. A provider that ignores abort may continue its own work after the caller stops awaiting it.
 

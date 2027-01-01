@@ -197,7 +197,7 @@ function toOllamaRequest(request: ModelRequest, stream: boolean): Record<string,
   if (request.maxOutputTokens !== undefined) options.num_predict = request.maxOutputTokens;
   return {
     model: request.modelId,
-    messages: request.messages.map(({ role, content, name }) => ({ role, content, ...(name === undefined ? {} : { name }) })),
+    messages: request.messages.map(({ role, content, name, toolCalls, images }) => ({ role, content, ...(images?.length ? { images: images.map((image) => image.data) } : {}), ...(name === undefined ? {} : { name }), ...(toolCalls === undefined ? {} : { tool_calls: toolCalls.map((call) => ({ function: { name: call.name, arguments: call.arguments } })) }) })),
     stream,
     ...(Object.keys(options).length === 0 ? {} : { options }),
     ...(request.tools === undefined ? {} : {

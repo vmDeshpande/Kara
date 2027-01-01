@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { KaraError, InvalidConfigurationError } from "../core/errors/index.js";
-import type { ModelToolCall } from "../core/types/index.js";
+import type { ModelToolCall, ModelToolCallDelta } from "../core/types/index.js";
 import { ConversationConfigurationSchema, ConversationTurnRequestSchema, type ConversationConfiguration, type ConversationTurnRequestInput } from "../config/schemas/conversation.schema.js";
 import type { OrchestrationRequest } from "../config/schemas/orchestration.schema.js";
 import type { OrchestrationResult, OrchestrationStreamEvent } from "../models/orchestration-engine.js";
@@ -8,6 +8,8 @@ import type { PersonaManager } from "../persona/persona-manager.js";
 import { ContextBuilder, type ContextBuildResult } from "./context-builder.js";
 import { ConversationManager } from "./conversation-manager.js";
 import type { ConversationMessage, ConversationTurn, TurnCancellation, TurnDiagnostics } from "./types.js";
+import type { ToolExecutionRuntime } from "../tools/tool-execution-runtime.js";
+import { ToolCatalog } from "../tools/tool-catalog.js";
 
 export interface ConversationOrchestrator {
   execute(request: OrchestrationRequest, options?: { signal?: AbortSignal }): Promise<OrchestrationResult>;
@@ -26,6 +28,10 @@ export interface ConversationTurnResult {
 
 export type ConversationStreamEvent =
   | { readonly type: "chunk"; readonly conversationId: string; readonly turnId: string; readonly chunk: string }
+  | { readonly type: "tool_call_started"; readonly conversationId: string; readonly turnId: string; readonly toolCallId: string; readonly toolName: string }
+  | { readonly type: "approval_required"; readonly conversationId: string; readonly turnId: string; readonly toolCallId: string; readonly toolName: string }
+  | { readonly type: "tool_execution_status"; readonly conversationId: string; readonly turnId: string; readonly toolCallId: string; readonly status: "started" | "completed" | "failed" }
+  | { readonly type: "tool_result"; readonly conversationId: string; readonly turnId: string; readonly toolCallId: string; readonly toolName: string; readonly result: import("../core/types/index.js").ToolExecutionResult<unknown> }
   | { readonly type: "complete"; readonly conversationId: string; readonly turn: ConversationTurn; readonly assistantMessage: ConversationMessage; readonly context: ContextBuildResult }
   | { readonly type: "error"; readonly conversationId: string; readonly turnId: string; readonly error: KaraError };
 
@@ -38,6 +44,8 @@ export class ConversationEngine {
     private readonly orchestration: ConversationOrchestrator,
     configuration: Partial<ConversationConfiguration> = {},
     private readonly now: () => Date = () => new Date(),
+    private readonly toolRuntime?: ToolExecutionRuntime,
+    private readonly toolCatalog?: ToolCatalog,
   ) {
     const parsed = ConversationConfigurationSchema.safeParse(configuration);
     if (!parsed.success) throw new InvalidConfigurationError("conversation-engine", "Conversation engine configuration is invalid.");
@@ -46,18 +54,40 @@ export class ConversationEngine {
 
   async sendMessage(input: ConversationTurnRequest, options: { signal?: AbortSignal } = {}): Promise<ConversationTurnResult> {
     const prepared = this.prepareInput(input);
-    const started = await this.conversations.beginTurn(prepared.conversationId, { content: prepared.content });
+    const started = await this.conversations.beginTurn(prepared.conversationId, { content: persistedContent(prepared.content, prepared.images?.length ?? 0) });
     let context: ContextBuildResult | undefined;
     try {
       context = await this.buildContext(started, prepared);
       this.emitContext(started, context);
       this.conversations.events.emit("inference.started", { conversationId: prepared.conversationId, turnId: started.turn.id });
-      const result = await this.orchestration.execute(this.orchestrationRequest(started, context, prepared), options.signal ? { signal: options.signal } : {});
+      let request: OrchestrationRequest = this.orchestrationRequest(started, context, prepared);
+      const descriptors = this.toolRuntime && this.toolCatalog ? this.toolCatalog.descriptors({ modelSupportsToolCalling: true, verifiedToolCalling: true }) : [];
+      if (descriptors.length) request = { ...request, requiredCapabilities: [...new Set([...request.requiredCapabilities, "tool_calling" as const])], tools: [...descriptors] };
+      let result = await this.orchestration.execute(request, options.signal ? { signal: options.signal } : {});
+      const toolCalls = [...result.response.toolCalls];
+      let executedCalls = 0;
+      for (let iteration = 0; result.response.toolCalls.length && iteration < this.#configuration.maxToolCallIterations; iteration += 1) {
+        if (!this.toolRuntime || !descriptors.length) break;
+        const calls = result.response.toolCalls;
+        await this.conversations.appendToolCallAssistantMessage(prepared.conversationId, { content: result.response.content, toolCalls: [...calls], execution: { modelId: result.modelId, providerId: result.providerId }, metadata: { turnId: started.turn.id } });
+        request = { ...request, messages: [...request.messages, { role: "assistant", content: result.response.content, toolCalls: [...calls] }] };
+        for (const call of calls) {
+          if (executedCalls >= this.#configuration.maxToolCallsPerTurn) throw new KaraError("Maximum tool calls per turn exceeded.", "TOOL_EXECUTION_FAILED", { component: "tool", operation: "max-calls" });
+          executedCalls += 1;
+          const outcome = await this.toolRuntime.execute(call, options.signal ? { signal: options.signal } : {});
+          const serialized = JSON.stringify(outcome);
+          await this.conversations.appendToolMessage(prepared.conversationId, { content: serialized, name: call.name, toolCallId: call.id, metadata: { ok: outcome.ok, turnId: started.turn.id } });
+          request.messages = [...request.messages, { role: "tool", content: serialized, name: call.name, toolCallId: call.id }];
+        }
+        result = await this.orchestration.execute(request, options.signal ? { signal: options.signal } : {});
+        toolCalls.push(...result.response.toolCalls);
+      }
+      if (result.response.toolCalls.length) throw new KaraError("Maximum tool-call iterations exceeded.", "TOOL_EXECUTION_FAILED", { component: "tool", operation: "max-iterations" });
       const assistantInput = {
         role: "assistant" as const,
         content: result.response.content,
         execution: { modelId: result.modelId, providerId: result.providerId },
-        ...(result.response.toolCalls.length ? { toolCalls: result.response.toolCalls } : {}),
+        ...(toolCalls.length ? { toolCalls } : {}),
         metadata: { finishReason: result.response.finishReason, ...(result.response.usage?.inputTokens === undefined ? {} : { inputTokens: result.response.usage.inputTokens }), ...(result.response.usage?.outputTokens === undefined ? {} : { outputTokens: result.response.usage.outputTokens }) },
       };
       this.conversations.events.emit("assistant.response.received", { conversationId: prepared.conversationId, turnId: started.turn.id, characterCount: result.response.content.length });
@@ -65,7 +95,10 @@ export class ConversationEngine {
       this.conversations.events.emit("turn.completed", { conversationId: prepared.conversationId, turnId: started.turn.id, modelId: result.modelId, providerId: result.providerId });
       return { turn: finalized.turn, userMessage: started.userMessage, assistantMessage: finalized.assistantMessage as ConversationMessage, context, orchestration: result };
     } catch (error) {
-      const failure = normalizeError(error);
+      const normalized = normalizeError(error);
+      const failure = options.signal?.aborted && normalized.code !== "CANCELLED" && normalized.code !== "TIMEOUT"
+        ? new KaraError("Conversation request was cancelled.", "CANCELLED", { component: "conversation-engine", operation: "execute" })
+        : normalized;
       const cancelled = failure.code === "CANCELLED" || (options.signal?.aborted ?? false);
       const timeout = failure.code === "TIMEOUT";
       const status = cancelled || timeout ? "cancelled" : "failed";
@@ -89,52 +122,72 @@ export class ConversationEngine {
     try { prepared = this.prepareInput(input); }
     catch (error) { yield { type: "error", conversationId: input.conversationId, turnId: "", error: normalizeError(error) }; return; }
     let started: Awaited<ReturnType<ConversationManager["beginTurn"]>>;
-    try { started = await this.conversations.beginTurn(prepared.conversationId, { content: prepared.content }); }
+    try { started = await this.conversations.beginTurn(prepared.conversationId, { content: persistedContent(prepared.content, prepared.images?.length ?? 0) }); }
     catch (error) { yield { type: "error", conversationId: prepared.conversationId, turnId: "", error: normalizeError(error) }; return; }
     let context: ContextBuildResult | undefined;
     let terminal = false;
-    let content = "";
-    let toolCalls: ModelToolCall[] = [];
     try {
       context = await this.buildContext(started, prepared);
       this.emitContext(started, context);
       this.conversations.events.emit("inference.started", { conversationId: prepared.conversationId, turnId: started.turn.id });
-      let orchestrationComplete = false;
-      for await (const event of this.orchestration.stream(this.orchestrationRequest(started, context, prepared), options.signal ? { signal: options.signal } : {})) {
-        if (event.type === "chunk") {
-          content += event.chunk.content;
-          if (event.chunk.toolCalls) toolCalls.push(...event.chunk.toolCalls);
+      let request: OrchestrationRequest = this.orchestrationRequest(started, context, prepared);
+      const descriptors = this.toolRuntime && this.toolCatalog ? this.toolCatalog.descriptors({ modelSupportsToolCalling: true, verifiedToolCalling: true }) : [];
+      if (descriptors.length) request = { ...request, requiredCapabilities: [...new Set([...request.requiredCapabilities, "tool_calling" as const])], tools: [...descriptors] };
+      let totalCalls = 0;
+      let final: { content: string; modelId: string; providerId: string; attemptCount: number; finishReason: string } | undefined;
+      for (let iteration = 0; iteration <= this.#configuration.maxToolCallIterations; iteration += 1) {
+        let responseContent = "";
+        let completed: Extract<OrchestrationStreamEvent, { type: "complete" }> | undefined;
+        const deltas = new Map<number, { id: string; name: string; args: string }>();
+        let completeCalls: ModelToolCall[] | undefined;
+        for await (const event of this.orchestration.stream(request, options.signal ? { signal: options.signal } : {})) {
+          if (event.type === "error") throw event.error;
+          if (event.type === "complete") { completed = event; continue; }
+          responseContent += event.chunk.content;
+          if (event.chunk.toolCallDeltas) accumulateToolCallDeltas(deltas, event.chunk.toolCallDeltas);
+          if (event.chunk.toolCalls?.length) completeCalls = [...event.chunk.toolCalls];
           if (event.chunk.content) yield { type: "chunk", conversationId: prepared.conversationId, turnId: started.turn.id, chunk: event.chunk.content };
-        } else if (event.type === "error") {
-          const failure = event.error;
-          const status = failure.code === "CANCELLED" || failure.code === "TIMEOUT" ? "cancelled" : "failed";
-          const cancellation: TurnCancellation | undefined = status === "cancelled" ? { reason: failure.code === "TIMEOUT" ? "timeout" : "caller", message: failure.code } : undefined;
-          await this.conversations.finalizeTurn(prepared.conversationId, started.turn.id, status, { ...(cancellation ? { cancellation } : {}), diagnostics: { errorCode: failure.code, durationMs: this.now().getTime() - started.turn.startedAt.getTime(), contextHistoryTruncated: context.historyTruncated, omittedHistoryMessages: context.omittedHistoryMessages, includedSupplementalItems: context.includedSupplementalItems, omittedSupplementalItems: context.omittedSupplementalItems } });
-          terminal = true;
-          this.emitFailure(prepared.conversationId, started.turn.id, status, failure, cancellation);
-          yield { type: "error", conversationId: prepared.conversationId, turnId: started.turn.id, error: failure };
-          return;
-        } else {
-          orchestrationComplete = true;
-          const assistant: AddAssistantMessage = { role: "assistant", content, execution: { modelId: event.result.modelId, providerId: event.result.providerId }, ...(toolCalls.length ? { toolCalls } : {}), metadata: { finishReason: event.finishReason, attemptCount: event.result.attemptCount } };
-          this.conversations.events.emit("assistant.response.received", { conversationId: prepared.conversationId, turnId: started.turn.id, characterCount: content.length });
-          const finalized = await this.conversations.finalizeTurn(prepared.conversationId, started.turn.id, "completed", { assistant, diagnostics: { modelId: event.result.modelId, providerId: event.result.providerId, attemptCount: event.result.attemptCount, durationMs: this.now().getTime() - started.turn.startedAt.getTime(), contextHistoryTruncated: context.historyTruncated, omittedHistoryMessages: context.omittedHistoryMessages, includedSupplementalItems: context.includedSupplementalItems, omittedSupplementalItems: context.omittedSupplementalItems } });
-          terminal = true;
-          this.conversations.events.emit("turn.completed", { conversationId: prepared.conversationId, turnId: started.turn.id, modelId: event.result.modelId, providerId: event.result.providerId });
-          yield { type: "complete", conversationId: prepared.conversationId, turn: finalized.turn, assistantMessage: finalized.assistantMessage as ConversationMessage, context };
-          return;
+        }
+        if (!completed) throw new KaraError("Orchestration stream ended without completion.", "MALFORMED_RESPONSE", { component: "conversation-engine", operation: "stream" });
+        const calls = completeCalls ?? finishToolCallDeltas(deltas);
+        if (completed.finishReason === "tool_calls" && calls.length === 0) throw new KaraError("Provider finished a tool-call response without complete calls.", "MALFORMED_RESPONSE", { component: "conversation-engine", operation: "stream-tools" });
+        if (!calls.length) { final = { content: responseContent, modelId: completed.result.modelId, providerId: completed.result.providerId, attemptCount: completed.result.attemptCount, finishReason: completed.finishReason }; break; }
+        if (!this.toolRuntime || descriptors.length === 0) throw new KaraError("Model returned tool calls when tools were not available.", "MALFORMED_RESPONSE", { component: "conversation-engine", operation: "stream-tools" });
+        if (iteration === this.#configuration.maxToolCallIterations) throw new KaraError("Maximum tool-call iterations exceeded.", "TOOL_EXECUTION_FAILED", { component: "tool", operation: "max-iterations" });
+        totalCalls += calls.length;
+        if (totalCalls > this.#configuration.maxToolCallsPerTurn) throw new KaraError("Maximum tool calls per turn exceeded.", "TOOL_EXECUTION_FAILED", { component: "tool", operation: "max-calls" });
+        await this.conversations.appendToolCallAssistantMessage(prepared.conversationId, { content: responseContent, toolCalls: calls, execution: { modelId: completed.result.modelId, providerId: completed.result.providerId }, metadata: { turnId: started.turn.id } });
+        request = { ...request, messages: [...request.messages, { role: "assistant", content: responseContent, toolCalls: calls.map((call) => ({ id: call.id, name: call.name, arguments: { ...call.arguments } })) }] };
+        for (const call of calls) {
+          yield { type: "tool_call_started", conversationId: prepared.conversationId, turnId: started.turn.id, toolCallId: call.id, toolName: call.name };
+          if (this.toolRuntime.requiresApproval(call.name)) yield { type: "approval_required", conversationId: prepared.conversationId, turnId: started.turn.id, toolCallId: call.id, toolName: call.name };
+          yield { type: "tool_execution_status", conversationId: prepared.conversationId, turnId: started.turn.id, toolCallId: call.id, status: "started" };
+          const outcome = await this.toolRuntime.execute(call, options.signal ? { signal: options.signal } : {});
+          yield { type: "tool_execution_status", conversationId: prepared.conversationId, turnId: started.turn.id, toolCallId: call.id, status: outcome.ok ? "completed" : "failed" };
+          yield { type: "tool_result", conversationId: prepared.conversationId, turnId: started.turn.id, toolCallId: call.id, toolName: call.name, result: outcome };
+          const serialized = JSON.stringify(outcome);
+          await this.conversations.appendToolMessage(prepared.conversationId, { content: serialized, name: call.name, toolCallId: call.id, metadata: { ok: outcome.ok, turnId: started.turn.id } });
+          request.messages = [...request.messages, { role: "tool", content: serialized, name: call.name, toolCallId: call.id }];
         }
       }
-      if (!orchestrationComplete && !terminal) throw new KaraError("Orchestration stream ended without completion.", "MALFORMED_RESPONSE", { component: "conversation-engine", operation: "stream" });
+      if (!final) throw new KaraError("Maximum tool-call iterations exceeded.", "TOOL_EXECUTION_FAILED", { component: "tool", operation: "max-iterations" });
+      const assistant: AddAssistantMessage = { role: "assistant", content: final.content, execution: { modelId: final.modelId, providerId: final.providerId }, metadata: { finishReason: final.finishReason, attemptCount: final.attemptCount } };
+      this.conversations.events.emit("assistant.response.received", { conversationId: prepared.conversationId, turnId: started.turn.id, characterCount: final.content.length });
+      const finalized = await this.conversations.finalizeTurn(prepared.conversationId, started.turn.id, "completed", { assistant, diagnostics: { modelId: final.modelId, providerId: final.providerId, attemptCount: final.attemptCount, durationMs: this.now().getTime() - started.turn.startedAt.getTime(), contextHistoryTruncated: context.historyTruncated, omittedHistoryMessages: context.omittedHistoryMessages, includedSupplementalItems: context.includedSupplementalItems, omittedSupplementalItems: context.omittedSupplementalItems } });
+      terminal = true;
+      this.conversations.events.emit("turn.completed", { conversationId: prepared.conversationId, turnId: started.turn.id, modelId: final.modelId, providerId: final.providerId });
+      yield { type: "complete", conversationId: prepared.conversationId, turn: finalized.turn, assistantMessage: finalized.assistantMessage as ConversationMessage, context };
     } catch (error) {
       if (terminal) return;
-      const failure = normalizeError(error);
+      const normalized = normalizeError(error);
+      const failure = options.signal?.aborted && normalized.code !== "CANCELLED" && normalized.code !== "TIMEOUT"
+        ? new KaraError("Conversation request was cancelled.", "CANCELLED", { component: "conversation-engine", operation: "stream" })
+        : normalized;
       const cancelled = failure.code === "CANCELLED" || failure.code === "TIMEOUT" || (options.signal?.aborted ?? false);
       const status = cancelled ? "cancelled" : "failed";
       const cancellation: TurnCancellation | undefined = cancelled ? { reason: failure.code === "TIMEOUT" ? "timeout" : "caller", message: failure.code } : undefined;
       await this.conversations.finalizeTurn(prepared.conversationId, started.turn.id, status, { ...(cancellation ? { cancellation } : {}), diagnostics: { errorCode: failure.code, durationMs: this.now().getTime() - started.turn.startedAt.getTime(), ...(context ? { contextHistoryTruncated: context.historyTruncated, omittedHistoryMessages: context.omittedHistoryMessages, includedSupplementalItems: context.includedSupplementalItems, omittedSupplementalItems: context.omittedSupplementalItems } : {}) } });
-      terminal = true;
-      this.emitFailure(prepared.conversationId, started.turn.id, status, failure, cancellation);
+      terminal = true; this.emitFailure(prepared.conversationId, started.turn.id, status, failure, cancellation);
       yield { type: "error", conversationId: prepared.conversationId, turnId: started.turn.id, error: failure };
     } finally {
       if (!terminal) {
@@ -154,7 +207,7 @@ export class ConversationEngine {
   private async buildContext(started: Awaited<ReturnType<ConversationManager["beginTurn"]>>, request: ConversationTurnRequest): Promise<ContextBuildResult> {
     const persona = this.persona.getRevision(started.conversation.personaRevision);
     if (!persona) throw new InvalidConfigurationError("conversation-engine", "Conversation persona revision is unavailable.");
-    return this.contextBuilder.build({ conversationId: started.conversation.id, persona, history: started.history, currentUserMessage: started.userMessage.content, ...(request.requestInstructions === undefined ? {} : { requestInstructions: request.requestInstructions }) });
+    return this.contextBuilder.build({ conversationId: started.conversation.id, persona, history: started.history, currentUserMessage: request.content.trim() || "Please analyze the attached image.", ...(request.images?.length ? { images: request.images } : {}), ...(request.requestInstructions === undefined ? {} : { requestInstructions: request.requestInstructions }) });
   }
 
   private orchestrationRequest(started: Awaited<ReturnType<ConversationManager["beginTurn"]>>, context: ContextBuildResult, input: ConversationTurnRequest) {
@@ -162,8 +215,10 @@ export class ConversationEngine {
     const timeoutMs = input.timeoutMs ?? settings.timeoutMs ?? this.#configuration.requestTimeoutMs;
     return {
       requestId: started.turn.id,
-      messages: context.messages.map((message) => ({ ...message })),
-      requiredCapabilities: [...(input.requiredCapabilities ?? settings.requiredCapabilities)],
+      messages: context.messages.map((message) => ({ role: message.role, content: message.content, ...(message.name === undefined ? {} : { name: message.name }), ...(message.toolCallId === undefined ? {} : { toolCallId: message.toolCallId }), ...(message.toolCalls ? { toolCalls: message.toolCalls.map((call) => ({ id: call.id, name: call.name, arguments: { ...call.arguments } })) } : {}), ...(message.images === undefined ? {} : { images: [...message.images] }) })),
+      requiredCapabilities: [...new Set([...(input.requiredCapabilities ?? settings.requiredCapabilities), ...(input.images?.length ? ["vision" as const] : [])])],
+      ...(input.images?.length ? { imageCount: input.images.length } : {}),
+      ...(input.images?.length ? { imageFormats: [...new Set(input.images.map((image) => image.mediaType))] } : {}),
       preferredCapabilities: [...(input.preferredCapabilities ?? settings.preferredCapabilities)],
       preferredModelIds: [...(input.preferredModelIds ?? settings.preferredModelIds)],
       preferredProviderIds: [...(input.preferredProviderIds ?? settings.preferredProviderIds)],
@@ -186,6 +241,29 @@ export class ConversationEngine {
 }
 
 type AddAssistantMessage = NonNullable<Parameters<ConversationManager["finalizeTurn"]>[3]>["assistant"];
+
+function persistedContent(content: string, imageCount: number): string {
+  const text = content.trim();
+  return [text, imageCount ? `[${imageCount} image attachment${imageCount === 1 ? "" : "s"}; image data was transient and is not stored]` : ""].filter(Boolean).join("\n\n");
+}
+
+function accumulateToolCallDeltas(target: Map<number, { id: string; name: string; args: string }>, deltas: readonly ModelToolCallDelta[]): void {
+  for (const delta of deltas) {
+    if (!Number.isSafeInteger(delta.index) || delta.index < 0) throw new KaraError("Tool-call delta index is invalid.", "MALFORMED_RESPONSE", { component: "conversation-engine", operation: "stream-tools" });
+    const current = target.get(delta.index) ?? { id: "", name: "", args: "" };
+    target.set(delta.index, { id: current.id + (delta.id ?? ""), name: current.name + (delta.name ?? ""), args: current.args + (delta.argumentsFragment ?? "") });
+  }
+}
+
+function finishToolCallDeltas(deltas: Map<number, { id: string; name: string; args: string }>): ModelToolCall[] {
+  return [...deltas.entries()].sort(([a], [b]) => a - b).map(([, partial]) => {
+    if (!partial.id || !partial.name || !partial.args) throw new KaraError("Tool-call stream ended with incomplete data.", "MALFORMED_RESPONSE", { component: "conversation-engine", operation: "stream-tools" });
+    let args: unknown;
+    try { args = JSON.parse(partial.args); } catch { throw new KaraError("Tool-call arguments are malformed JSON.", "MALFORMED_RESPONSE", { component: "conversation-engine", operation: "stream-tools" }); }
+    if (!args || typeof args !== "object" || Array.isArray(args)) throw new KaraError("Tool-call arguments must be a JSON object.", "MALFORMED_RESPONSE", { component: "conversation-engine", operation: "stream-tools" });
+    return { id: partial.id, name: partial.name, arguments: args as Record<string, unknown> };
+  });
+}
 
 function diagnostics(result: OrchestrationResult, context: ContextBuildResult, startedAt: Date, now: Date): TurnDiagnostics {
   return { modelId: result.modelId, providerId: result.providerId, attemptCount: result.attemptCount, durationMs: now.getTime() - startedAt.getTime(), contextHistoryTruncated: context.historyTruncated, omittedHistoryMessages: context.omittedHistoryMessages, includedSupplementalItems: context.includedSupplementalItems, omittedSupplementalItems: context.omittedSupplementalItems };

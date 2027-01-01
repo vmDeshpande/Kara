@@ -147,6 +147,26 @@ export class ConversationManager {
     });
   }
 
+  async appendToolMessage(conversationId: string, input: Omit<AddConversationMessage, "role">): Promise<ConversationMessage> {
+    return this.withLock(conversationId, async () => {
+      if (!input.toolCallId || !input.name) throw new InvalidConfigurationError("conversation", "Tool messages require a call ID and tool name.");
+      const message = this.newMessage({ ...input, role: "tool" });
+      const stored = await this.store.appendMessage(conversationId, message);
+      if (!stored) throw new InvalidConfigurationError("conversation", "Conversation is unavailable.");
+      this.events.emit("conversation.updated", { conversationId, changedFields: ["messages", "lastActivityAt"] });
+      return stored;
+    });
+  }
+
+  async appendToolCallAssistantMessage(conversationId: string, input: Pick<AddConversationMessage, "content" | "toolCalls" | "execution" | "metadata">): Promise<ConversationMessage> {
+    return this.withLock(conversationId, async () => {
+      const stored = await this.store.appendMessage(conversationId, this.newMessage({ role: "assistant", ...input }));
+      if (!stored) throw new InvalidConfigurationError("conversation", "Conversation is unavailable.");
+      this.events.emit("conversation.updated", { conversationId, changedFields: ["messages", "lastActivityAt"] });
+      return stored;
+    });
+  }
+
   private async historySnapshot(conversationId: string): Promise<HistorySnapshot | undefined> {
     return this.withLock(conversationId, async () => {
       const conversation = await this.store.getConversation(conversationId);

@@ -30,3 +30,6 @@ Ollama uses `/api/tags`, `/api/chat`, and `/api/generate` for listing, generatio
 Both adapters use fetch and accept injected fetch implementations for tests. Streaming parses Ollama newline-delimited JSON or compatible SSE incrementally. A stream without its protocol completion marker fails as incomplete. Returning early from the async iterator cancels the response reader.
 
 Provider capability metadata describes operations the adapter implements. Model discovery only claims `conversation` for each returned model because provider model catalogs do not reliably advertise model-specific capabilities. No model is selected or scheduled here.
+# Image input
+
+Provider adapters serialize request-scoped `ModelMessage.images` using their existing request format. Ollama uses its message `images` array; OpenAI-compatible providers use data URL image parts. The model router checks verified `vision` capability and explicit `imageInput`, supported formats, and image count fields before sending payloads. Discovery does not infer vision support. See [vision architecture](vision.md).

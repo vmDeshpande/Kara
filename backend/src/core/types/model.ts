@@ -40,6 +40,11 @@ export interface ModelDefinition {
   readonly capabilities: readonly ModelCapability[];
   /** Capabilities that have been explicitly verified. */
   readonly verifiedCapabilities?: readonly ModelCapability[];
+  /** Explicit provider/model configuration; vision capability alone is insufficient. */
+  readonly imageInput?: boolean;
+  readonly multipleImageInput?: boolean;
+  readonly supportedImageFormats?: readonly ("image/png" | "image/jpeg")[];
+  readonly maxImages?: number;
   readonly contextWindow?: number;
   readonly resourceRequirements?: ModelResourceRequirements;
   readonly generationDefaults?: ModelGenerationDefaults;
@@ -64,6 +69,8 @@ export interface ModelMessage {
   readonly content: string;
   readonly name?: string;
   readonly toolCallId?: string;
+  readonly toolCalls?: readonly ModelToolCall[];
+  readonly images?: readonly import("../../vision/types.js").VisionImageInput[];
 }
 
 export interface ModelRequest {
@@ -123,4 +130,6 @@ export interface ModelRoutingRequest {
   readonly preferredProviderIds?: readonly string[];
   readonly excludedModelIds?: readonly string[];
   readonly streaming?: boolean;
+  readonly imageCount?: number;
+  readonly imageFormats?: readonly ("image/png" | "image/jpeg")[];
 }

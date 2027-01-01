@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MODEL_CAPABILITIES } from "../../core/types/index.js";
+import { VisionImagesSchema } from "../../vision/image-input.js";
 
 export const ModelSelectionPolicySchema = z.object({
   selectionPolicy: z.enum(["preferences-first", "capabilities-first", "priority-first"]).default("preferences-first"),
@@ -17,8 +18,12 @@ export const OrchestrationRequestSchema = z.object({
     content: z.string(),
     name: z.string().optional(),
     toolCallId: z.string().min(1).optional(),
+    toolCalls: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), arguments: z.record(z.string(), z.unknown()) }).strict()).optional(),
+    images: VisionImagesSchema,
   }).strict()).min(1),
   requiredCapabilities: z.array(z.enum(MODEL_CAPABILITIES)).default([]),
+  imageCount: z.number().int().positive().max(4).optional(),
+  imageFormats: z.array(z.enum(["image/png", "image/jpeg"])).optional(),
   preferredCapabilities: z.array(z.enum(MODEL_CAPABILITIES)).default([]),
   preferredModelIds: z.array(z.string().min(1)).default([]),
   preferredProviderIds: z.array(z.string().min(1)).default([]),

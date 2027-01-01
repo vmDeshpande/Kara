@@ -63,6 +63,7 @@ export function toModelMessage(message: ConversationMessage): ModelMessage {
     content: message.content,
     ...(message.name === undefined ? {} : { name: message.name }),
     ...(message.toolCallId === undefined ? {} : { toolCallId: message.toolCallId }),
+    ...(message.toolCalls === undefined ? {} : { toolCalls: message.toolCalls }),
   };
 }
 

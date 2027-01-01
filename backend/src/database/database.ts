@@ -101,6 +101,68 @@ const MIGRATIONS: readonly Migration[] = [{
       DELETE FROM memories_fts WHERE memory_id = old.id;
     END;
   `,
+}, {
+  version: 2,
+  name: "workflows-reminders-and-notifications",
+  sql: `
+    CREATE TABLE reminders (
+      id TEXT PRIMARY KEY NOT NULL,
+      title TEXT NOT NULL,
+      due_at INTEGER NOT NULL,
+      timezone TEXT NOT NULL,
+      recurrence TEXT NOT NULL,
+      recurrence_weekday INTEGER,
+      state TEXT NOT NULL CHECK(state IN ('active','completed','cancelled')),
+      next_run_at INTEGER,
+      last_delivered_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      completed_at INTEGER,
+      metadata TEXT
+    );
+    CREATE INDEX reminders_due_idx ON reminders(state, next_run_at);
+    CREATE TABLE workflows (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('created','pending_approval','scheduled','running','waiting','completed','failed','cancelled')),
+      enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+      timezone TEXT NOT NULL,
+      scheduled_at INTEGER,
+      next_run_at INTEGER,
+      schedule TEXT,
+      definition TEXT NOT NULL,
+      current_step INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      started_at INTEGER,
+      completed_at INTEGER,
+      error TEXT,
+      conversation_id TEXT
+    );
+    CREATE INDEX workflows_next_run_idx ON workflows(enabled, status, next_run_at);
+    CREATE TABLE workflow_executions (
+      id TEXT PRIMARY KEY NOT NULL,
+      workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('running','waiting','completed','failed','cancelled')),
+      current_step INTEGER NOT NULL,
+      started_at INTEGER NOT NULL,
+      completed_at INTEGER,
+      error TEXT,
+      result TEXT,
+      approval_refs TEXT NOT NULL
+    );
+    CREATE INDEX workflow_executions_workflow_idx ON workflow_executions(workflow_id, started_at);
+    CREATE TABLE workflow_notifications (
+      id TEXT PRIMARY KEY NOT NULL,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      read_at INTEGER,
+      related_id TEXT,
+      metadata TEXT
+    );
+  `,
 }];
 
 export class KaraDatabase {

@@ -25,7 +25,7 @@ Kara keeps persona, conversations, memory, model management, providers, and plug
 
 Kara is an independent TypeScript monorepo for building a personal assistant whose identity does not depend on a particular model. The backend currently contains plugin lifecycle infrastructure, Ollama and OpenAI-compatible HTTP adapters, model registration and scheduling, capability-based orchestration, persona and conversation services, and SQLite-backed conversation/persona/memory components.
 
-The architecture supports local inference through Ollama and configurable compatible endpoints. A remote provider may still require network access, so Kara does not claim complete offline operation. The repository is an implementation foundation: the desktop is a minimal React shell, and there is not yet an Express API/server composition or a finished user-facing chat flow.
+The architecture supports local inference through Ollama and configurable compatible endpoints. A remote provider may still require network access, so Kara does not claim complete offline operation. The backend exposes loopback-first REST and WebSocket APIs, and the React desktop now provides a functional conversation, streaming, approvals, and settings experience.
 
 ## Implemented capabilities
 
@@ -36,8 +36,9 @@ The architecture supports local inference through Ollama and configurable compat
 | Models | Provider-associated model definitions with distinct Kara and provider IDs; catalog discovery; configured resource admission, leases, and LRU eviction. |
 | Orchestration | Capability-aware routing, one-shot specialist delegation, configured retry/fallback, streaming, cancellation, and model lease cleanup. |
 | Persona and conversations | Validated fixed persona revisions, conversation and turn lifecycle, context building, and incremental conversation responses. |
-| Persistence and memory | Drizzle access over SQLite, versioned migrations, persistent conversations and persona revisions, explicit long-term memory CRUD, and SQLite FTS5 keyword search. |
-| Desktop | React 19 and Vite application shell. A complete desktop interaction flow is not implemented. |
+| Persistence and memory | Drizzle access over SQLite, versioned migrations, explicit memory CRUD and desktop management, paged SQLite FTS5 keyword search, and optional bounded conversation context. |
+| Backend API | Validated `/api/v1` REST endpoints, WebSocket streaming, approval operations, environment validation, request limits, and graceful shutdown. |
+| Desktop | React 19 and Vite interface for persisted conversations, WebSocket responses, one-shot tool approvals, explicit memory management, and read-only model/persona/status settings. |
 
 Model capabilities are never inferred from model names. Declared and verified capabilities are distinct. Discovery does not load models or claim unverified context, resource, or capability information. Memory creation is explicit; messages are not automatically promoted into memory.
 
@@ -45,7 +46,7 @@ Model capabilities are never inferred from model names. Declared and verified ca
 
 ```mermaid
 flowchart LR
-  Desktop[React desktop shell] -->|UI not yet wired to backend| Backend[Backend modules]
+  Desktop[React desktop app] -->|REST and WebSocket v1| Backend[Backend API]
   Backend --> Conversation[Conversation engine]
   Conversation --> Persona[Persona manager]
   Conversation --> Context[Context builder]
@@ -76,7 +77,7 @@ See the [architecture overview](docs/architecture/overview.md) and the [data-flo
 | Inference | Fetch-based Ollama and OpenAI-compatible HTTP adapters |
 | Tests | Node test runner via `tsx --test` |
 
-Express is present as a dependency, but the current backend entry module does not create an HTTP server or REST/WebSocket routes.
+The backend uses Express and `ws` for its local HTTP and WebSocket transports.
 
 ## Project structure
 
@@ -112,19 +113,24 @@ npm run build
 ### Development commands
 
 ```bash
-npm run dev           # Vite desktop shell
+npm run dev           # Vite desktop application
 npm run dev:desktop   # Same desktop workspace command
-npm run dev:backend   # Backend TypeScript watcher; currently exports modules, no HTTP server
+npm run dev:backend   # Start the backend API with the TypeScript watcher
+npm run start:backend # Build and start the backend API
 npm run typecheck
 npm test
 npm run build
 ```
 
-The desktop dev server currently shows an empty Kara shell. Backend services are composed directly by consumers/tests; there is no application server to start yet. See [development setup](docs/getting-started/development-setup.md) and [first run](docs/getting-started/first-run.md).
+Run `npm run dev:backend` and `npm run dev:desktop` in separate terminals. The backend listens on `127.0.0.1:4318` by default; the desktop connects there unless `VITE_KARA_API_URL` is set. See [desktop architecture](docs/architecture/desktop.md), [backend API docs](docs/architecture/backend-api.md), [configuration](docs/development/configuration-reference.md), and [first run](docs/getting-started/first-run.md).
+
+The desktop's Visual observation section captures one screen frame after an explicit click. Native Windows capture can enumerate displays and capture a selected/primary display when `KARA_SCREEN_CAPTURE_ENABLED=true`; it falls back to the browser/OS picker when native capture is disabled. It submits the compressed screenshot only with a message and does not persist image bytes. Configure models with verified vision capability and supported image formats to use this feature. Actual Windows 11 hardware capture is not claimed until tested on the target machine. See [vision architecture](docs/architecture/vision.md) and [vision security](docs/reference/vision-security.md).
+The desktop also provides a push-to-talk Voice section. It enumerates microphones, records only after explicit action, sends recognized text through the existing conversation pipeline, and speaks completed responses using browser synthesis or a configured compatible provider. Browser recognition/synthesis behavior and remote processing are described in [voice architecture](docs/architecture/voice.md) and [voice security](docs/reference/voice-security.md).
+The desktop now also includes Workflows and Reminders views. Workflows execute bounded tool steps through the existing permission and approval runtime, while reminders use persisted timezone-aware schedules and in-app notifications.
 
 ## Configuration
 
-`.env.example` lists `NODE_ENV`, `BACKEND_PORT`, `OLLAMA_BASE_URL`, and `DATABASE_PATH` as intended environment settings. The current services accept validated configuration objects; there is no centralized environment loader wiring those variables into a running app. Provider API keys can be injected into the OpenAI-compatible adapter or read from a configured environment variable, and are not part of provider metadata. See the [configuration reference](docs/development/configuration-reference.md).
+The centralized environment loader validates host, port, database, request limits, WebSocket settings, CORS, providers, models, persona, tool limits, and tool permission allowlists at startup. Provider API keys are read from configured environment variables and are not part of API responses or logs. See the [configuration reference](docs/development/configuration-reference.md).
 
 SQLite files are not encrypted automatically. Treat local database paths and provider endpoints as trusted configuration, and review [the security policy](SECURITY.md) before running third-party plugins.
 
@@ -144,7 +150,7 @@ SQLite files are not encrypted automatically. Treat local database paths and pro
 
 ## Status
 
-Milestones 1–8 describe the implemented foundation and backend services. They do not mean every planned product integration is complete. REST/WebSocket application routes, a usable desktop conversation experience, tools, vision/screen observation, and voice remain future work. The [roadmap](docs/reference/roadmap.md) tracks the current boundaries.
+Milestones 1–13 describe the implemented backend foundation, API, desktop workflow, explicit memory management, and vision/screen-observation contracts. They do not mean the product is production-ready or that every planned integration is complete. Authenticated remote access and native hardware hardening remain future work. The [roadmap](docs/reference/roadmap.md) tracks the current boundaries.
 
 ## License
 
@@ -153,3 +159,6 @@ Kara is released under the [MIT License](LICENSE). Contributions are submitted u
 ---
 
 Kara is an independent project. Its architecture does not include Arcon cognitive architecture, self-learning, pattern recognition, or personality development systems.
+# Tool execution
+
+Kara includes a bounded in-process tool runtime with a registry, Zod input validation, application permission checks, optional injectable approvals, execution limits, and calculator/date-time built-ins. Tool execution is not an OS sandbox. See [tool execution architecture](docs/architecture/tool-execution.md) and [tool security](docs/reference/tool-security.md).

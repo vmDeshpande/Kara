@@ -193,7 +193,7 @@ export class OrchestrationEngine {
   }
 
   private route(request: OrchestrationRequest, streaming = false): RoutingDecision {
-    const routingRequest = { requiredCapabilities: request.requiredCapabilities, preferredCapabilities: request.preferredCapabilities, preferredModelIds: request.preferredModelIds, preferredProviderIds: request.preferredProviderIds, streaming };
+    const routingRequest = { requiredCapabilities: request.requiredCapabilities, preferredCapabilities: request.preferredCapabilities, preferredModelIds: request.preferredModelIds, preferredProviderIds: request.preferredProviderIds, streaming, ...(request.imageCount === undefined ? {} : { imageCount: request.imageCount }), ...(request.imageFormats === undefined ? {} : { imageFormats: request.imageFormats }) };
     this.events.emit("routing.started", { requestId: request.requestId ?? "" });
     const decision = this.router.route(routingRequest);
     for (const rejection of decision.rejections) this.events.emit("model.rejected", { requestId: request.requestId ?? "", rejection });
@@ -231,6 +231,8 @@ function makeProviderRequest(model: NonNullable<ReturnType<DefaultModelRegistry[
       content: message.content,
       ...(message.name === undefined ? {} : { name: message.name }),
       ...(message.toolCallId === undefined ? {} : { toolCallId: message.toolCallId }),
+      ...(message.toolCalls === undefined ? {} : { toolCalls: message.toolCalls }),
+      ...(message.images === undefined ? {} : { images: message.images }),
     })),
     requiredCapabilities: request.requiredCapabilities,
     ...(request.tools === undefined ? {} : { tools: request.tools }),

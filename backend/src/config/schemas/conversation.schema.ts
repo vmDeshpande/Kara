@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MODEL_CAPABILITIES } from "../../core/types/index.js";
+import { VisionImagesSchema } from "../../vision/image-input.js";
 
 export const ConversationSettingsSchema = z.object({
   requiredCapabilities: z.array(z.enum(MODEL_CAPABILITIES)).default(["conversation"]),
@@ -19,6 +20,8 @@ export const ConversationConfigurationSchema = z.object({
     historyTruncation: z.enum(["recent"]).default("recent"),
   }).strict().default({ maxHistoryMessages: 40, maxContextCharacters: 32_000, historyTruncation: "recent" }),
   requestTimeoutMs: z.number().int().positive().max(600_000).default(120_000),
+  maxToolCallsPerTurn: z.number().int().min(1).max(32).default(8),
+  maxToolCallIterations: z.number().int().min(1).max(4).default(2),
 }).strict();
 
 export const ConversationCreateSchema = z.object({
@@ -33,7 +36,8 @@ export const ConversationUserMessageSchema = z.object({
 
 export const ConversationTurnRequestSchema = z.object({
   conversationId: z.string().trim().min(1),
-  content: z.string().refine((value) => value.trim().length > 0, "Message content cannot be empty."),
+  content: z.string().max(32_000),
+  images: VisionImagesSchema,
   requestInstructions: z.string().optional(),
   requiredCapabilities: z.array(z.enum(MODEL_CAPABILITIES)).optional(),
   preferredCapabilities: z.array(z.enum(MODEL_CAPABILITIES)).optional(),
@@ -42,7 +46,9 @@ export const ConversationTurnRequestSchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   maxOutputTokens: z.number().int().positive().optional(),
   timeoutMs: z.number().int().positive().max(600_000).optional(),
-}).strict();
+}).strict().superRefine((request, context) => {
+  if (!request.content.trim() && !request.images?.length) context.addIssue({ code: "custom", path: ["content"], message: "Message text or an image is required." });
+});
 
 export type ConversationSettings = z.output<typeof ConversationSettingsSchema>;
 export type ConversationConfiguration = z.output<typeof ConversationConfigurationSchema>;

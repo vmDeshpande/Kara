@@ -1,19 +1,25 @@
 # Configuration
 
-Configuration currently enters backend services as validated objects. Zod schemas live in `backend/src/config/schemas`; there is not yet a single environment or file configuration loader that wires every setting into an application process.
+Backend process settings are loaded and validated centrally from environment variables. Component schemas remain in `backend/src/config/schemas`; application settings are defined in `backend/src/app/config.ts`.
 
 ## Environment example
 
-The root `.env.example` contains:
+The root `.env.example` contains the local backend defaults:
 
 ```dotenv
-NODE_ENV=development
-BACKEND_PORT=3000
-OLLAMA_BASE_URL=http://127.0.0.1:11434
-DATABASE_PATH=./data/kara.sqlite
+KARA_HOST=127.0.0.1
+KARA_PORT=4318
+KARA_DATABASE_PATH=./data/kara.sqlite
+KARA_LOG_LEVEL=info
+KARA_PROVIDERS_JSON=[]
+KARA_MODELS_JSON=[]
+KARA_VOICE_JSON={"enabled":true,"maxRecordingMs":60000,"maxAudioBytes":10000000,"maxConcurrentOperations":2,"speechSpeed":1}
+KARA_VOICE_PROVIDERS_JSON=[]
+KARA_SCREEN_CAPTURE_ENABLED=false
+KARA_SCREEN_CAPTURE_MAX_CONCURRENT=2
 ```
 
-These names are examples/intended settings. The current repository does not read them centrally, and `BACKEND_PORT` is not used by a running server. Database and provider constructors receive their paths and URLs directly.
+The backend does not automatically read `.env`; export these variables or use the Node environment-file option. See the [full environment reference](../development/configuration-reference.md). Provider and model JSON are validated at startup. An empty provider/model configuration is valid, but inference requests will have no eligible model.
 
 ## Provider settings
 
@@ -30,7 +36,7 @@ const provider = new OpenAICompatibleProvider({
 });
 ```
 
-The snippet is illustrative; provider creation is not wired into backend startup. Never place a real key in source control. See [provider details](../architecture/inference-providers.md).
+Provider instances are wired during backend startup from `KARA_PROVIDERS_JSON`; model definitions come from `KARA_MODELS_JSON`. Never place a real key in source control. See [provider details](../architecture/inference-providers.md).
 
 ## Local data
 

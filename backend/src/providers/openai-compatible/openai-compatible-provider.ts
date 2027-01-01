@@ -228,11 +228,12 @@ export class OpenAICompatibleProvider implements InferenceProvider {
 function toChatCompletionRequest(request: ModelRequest, stream: boolean): Record<string, unknown> {
   return {
     model: request.modelId,
-    messages: request.messages.map(({ role, content, name, toolCallId }) => ({
+    messages: request.messages.map(({ role, content, name, toolCallId, toolCalls, images }) => ({
       role,
-      content,
+      content: images?.length ? [{ type: "text", text: content }, ...images.map((image) => ({ type: "image_url", image_url: { url: `data:${image.mediaType};base64,${image.data}` } }))] : content,
       ...(name === undefined ? {} : { name }),
       ...(toolCallId === undefined ? {} : { tool_call_id: toolCallId }),
+      ...(toolCalls === undefined ? {} : { tool_calls: toolCalls.map((call) => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } })) }),
     })),
     stream,
     ...(request.temperature === undefined ? {} : { temperature: request.temperature }),

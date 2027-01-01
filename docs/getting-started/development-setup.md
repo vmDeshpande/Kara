@@ -9,7 +9,16 @@ npm run dev:desktop
 npm run dev:backend
 ```
 
-The desktop command starts Vite and currently displays an empty React shell. The backend command watches `backend/src/index.ts`, which exports backend modules but does not start Express or expose REST/WebSocket endpoints. They can be run independently in separate terminals; there is currently no integrated application startup command.
+The desktop command starts the React application in Vite. `npm run dev:backend` starts the loopback REST/WebSocket server using validated environment configuration. Run them in separate terminals. The desktop connects to `http://127.0.0.1:4318` by default; set `VITE_KARA_API_URL` before starting Vite to use another backend URL. Add the desktop origin to backend `KARA_CORS_ORIGINS` if it differs from the defaults.
+
+For example, in PowerShell:
+
+```powershell
+$env:VITE_KARA_API_URL = "http://127.0.0.1:4318"
+npm run dev:desktop
+```
+
+The conversation view uses REST for persisted history and WebSocket protocol v1 for streaming. A disconnected response is not automatically retried or resumed. See the [desktop architecture](../architecture/desktop.md) and [streaming protocol](../architecture/streaming-protocol.md).
 
 ## Useful checks
 

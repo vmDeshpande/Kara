@@ -23,6 +23,12 @@ This index groups setup, architecture, development, plugin, operational, and ref
 - [Persona and conversations](architecture/persona-conversations.md)
 - [Persistent storage and memory](architecture/persistent-storage-memory.md)
 - [Data flow diagrams](architecture/data-flow.md)
+- [Backend API composition](architecture/backend-api.md)
+- [REST endpoint reference](architecture/api-reference.md)
+- [WebSocket streaming protocol](architecture/streaming-protocol.md)
+- [Vision and screen observation](architecture/vision.md)
+- [Voice interface](architecture/voice.md)
+- [Personal assistant workflows](architecture/workflows.md)
 
 ## Development
 
@@ -55,6 +61,12 @@ This index groups setup, architecture, development, plugin, operational, and ref
 - [Architecture decisions](reference/architecture-decisions.md)
 - [Limitations](reference/limitations.md)
 - [Roadmap](reference/roadmap.md)
+- [Backend API security](reference/api-security.md)
+- [Memory security](reference/memory-security.md)
+- [Tool security](reference/tool-security.md)
+- [Vision security](reference/vision-security.md)
+- [Voice security](reference/voice-security.md)
+- [Workflow security](reference/workflow-security.md)
 
 ## Repository guidance
 
@@ -62,3 +74,8 @@ This index groups setup, architecture, development, plugin, operational, and ref
 - [Contributing](../CONTRIBUTING.md)
 - [Security](../SECURITY.md)
 - [Changelog](../CHANGELOG.md)
+# Tool execution
+
+- [Tool execution architecture](architecture/tool-execution.md)
+- [Tool development](plugins/tool-development.md)
+- [Tool security](reference/tool-security.md)

@@ -1,6 +1,44 @@
 # Configuration reference
 
-All schemas are implemented in `backend/src/config/schemas`. They validate constructor/request inputs; a central environment loader is not implemented.
+## Backend application environment
+
+The backend validates all application configuration at startup. It reads environment variables in `backend/src/app/config.ts`; secrets are never emitted in configuration errors or request logs. See the root `.env.example` for defaults. The backend does not automatically load a `.env` file; provide environment variables through the process manager, shell, or Node's supported environment-file option.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `KARA_HOST` | `127.0.0.1` | Listener host; loopback is the safe default. |
+| `KARA_PORT` | `4318` | HTTP and WebSocket port. |
+| `KARA_DATABASE_PATH` | `data/kara.sqlite` | SQLite database location. |
+| `KARA_LOG_LEVEL` | `info` | `silent`, `error`, `warn`, `info`, or `debug`. |
+| `KARA_WEBSOCKET_PATH` | `/api/v1/stream` | WebSocket upgrade path. |
+| `KARA_WS_MAX_PAYLOAD_BYTES` | `65536` | Maximum WebSocket message payload. |
+| `KARA_WS_MAX_CONNECTIONS` | `64` | Maximum simultaneous WebSocket clients. |
+| `KARA_WS_MAX_REQUESTS_PER_CONNECTION` | `4` | Active streaming requests per socket. |
+| `KARA_REQUEST_BODY_LIMIT_BYTES` | `1048576` | Maximum JSON request size. |
+| `KARA_MAX_CONCURRENT_HTTP_REQUESTS` | `64` | Active HTTP request bound. |
+| `KARA_SCREEN_CAPTURE_ENABLED` | `false` | Authorizes backend-native display enumeration and one-shot capture. |
+| `KARA_SCREEN_CAPTURE_MAX_CONCURRENT` | `2` | Maximum concurrent native capture operations. |
+| `KARA_VOICE_JSON` | enabled with 60-second/10 MiB limits | Voice session limits, optional provider IDs, language, and speed. |
+| `KARA_VOICE_PROVIDERS_JSON` | `[]` | Optional compatible STT/TTS provider definitions and configured model IDs. |
+| `KARA_WORKFLOWS_JSON` | enabled; 4 concurrent; 30-second tick; 12 steps; 32 Ki-character output | Workflow/reminder scheduler limits. |
+| `KARA_CORS_ORIGINS` | localhost Vite origins | Comma-separated browser origins. |
+| `KARA_MAX_TOOL_CALLS_PER_TURN` | `8` | Conversation tool-call limit. |
+| `KARA_MAX_TOOL_CALL_ITERATIONS` | `2` | Bounded model/tool iterations. |
+| `KARA_MEMORY_CONTEXT_JSON` | `{"enabled":false}` | Opt-in bounded retrieval settings for existing active memories. |
+| `KARA_PROVIDERS_JSON` | `[]` | Validated provider configuration array. |
+| `KARA_MODELS_JSON` | `[]` | Validated model definitions with verified capabilities. |
+| `KARA_TOOL_PERMISSION_ALLOWLIST_JSON` | `{}` | Tool ID to explicit permission-name allowlist. |
+| `KARA_PERSONA_JSON` | Built-in local persona | Optional complete persona JSON configuration. |
+
+Provider API keys should be supplied through the environment variable named by each provider's `apiKeyEnv`. Do not put provider keys in source control. Invalid JSON or config fails startup with a generic configuration error.
+
+## Desktop connection
+
+The desktop reads optional `VITE_KARA_API_URL` at Vite build/dev startup. It defaults to `http://127.0.0.1:4318`; the client derives its WebSocket URL and uses `/api/v1/stream`. Set it in the shell before `npm run dev:desktop` when using a different backend. Add the browser origin to `KARA_CORS_ORIGINS`. This URL is public frontend configuration and must not contain credentials or secrets.
+
+## Existing component schemas
+
+Component schemas are implemented in `backend/src/config/schemas`; backend process variables are validated by the central loader in `backend/src/app/config.ts`.
 
 | Schema | Main fields and behavior |
 |---|---|
@@ -15,6 +53,6 @@ All schemas are implemented in `backend/src/config/schemas`. They validate const
 | `MemoryConfigurationSchema` | Search limit defaults 8/maximum 40 and active-content deduplication default true. |
 | `MemoryContextConfigurationSchema` | Disabled by default, max 6 memories, minimum relevance 0, optional category/tag filters. |
 | `PluginManifestSchema` | Metadata, relative `.js`/`.mjs`/`.cjs` entry point, required/optional dependencies and permission declarations. |
-| `ToolConfigurationSchema` | Validated tool metadata and definition; tool execution itself is not implemented. |
+| `ToolConfigurationSchema` | Validated tool metadata and definition, used by the in-process tool runtime. |
 
 Exact defaults should be checked in source when extending a schema. See [configuration guide](../getting-started/configuration.md), [model architecture](../architecture/model-registry-scheduler.md), and [plugin manifest](../plugins/plugin-manifest.md).

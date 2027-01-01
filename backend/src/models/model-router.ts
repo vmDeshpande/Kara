@@ -22,6 +22,8 @@ export type ModelRejectionReason =
   | "resource_budget_exceeded"
   | "model_unloading"
   | "model_failed_unload";
+// image eligibility is checked separately from advertised capability so a provider
+// cannot receive image bytes without explicit image format/count configuration.
 
 export interface EligibleModel {
   readonly modelId: string;
@@ -91,6 +93,12 @@ export class ModelRouter {
       const verified = new Set(model.verifiedCapabilities ?? []);
       for (const capability of requiredCapabilities) {
         if (!verified.has(capability)) reasons.push("required_capability_unverified");
+      }
+      if (request.imageCount !== undefined) {
+        if (model.imageInput !== true || !model.supportedImageFormats?.length) reasons.push("required_capability_unverified");
+        if (request.imageCount > 1 && model.multipleImageInput !== true) reasons.push("required_capability_unverified");
+        if (request.imageCount > (model.maxImages ?? (model.multipleImageInput ? 4 : 1))) reasons.push("required_capability_unverified");
+        if ((request.imageFormats ?? []).some((format) => !model.supportedImageFormats?.includes(format))) reasons.push("required_capability_unverified");
       }
 
       const admission = this.scheduler.assessLoad(model.id);

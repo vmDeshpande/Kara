@@ -1,12 +1,12 @@
 # Architecture overview
 
-Kara is a TypeScript npm-workspace repository with a React/Vite desktop shell and a modular backend. Its backend services are currently assembled by callers; `backend/src/index.ts` re-exports persona, conversation, database, and memory modules but does not create an HTTP server. The design keeps identity and user data concerns separate from provider-specific inference.
+Kara is a TypeScript npm-workspace repository with a React/Vite desktop app and a modular backend. `backend/src/app` composes services behind a local REST and WebSocket API; `backend/src/server.ts` is the runnable entry point. The design keeps identity and user data concerns separate from provider-specific inference.
 
 ## System at a glance
 
 ```mermaid
 flowchart TD
-  UI[Desktop React shell] -. future API integration .-> App[Backend application composition: not yet implemented]
+  UI[Desktop React app] -->|REST and WebSocket v1| App[Backend application API]
   App --> CM[ConversationManager / Engine]
   CM --> PM[PersonaManager]
   CM --> CB[ContextBuilder]
@@ -25,7 +25,7 @@ flowchart TD
   PL[PluginManager] -. lifecycle/capabilities .-> App
 ```
 
-The desktop/backend connection shown as future is not a working route. No model selection depends on hardcoded model names. Provider model identifiers are mapped at the provider boundary, and model capability claims distinguish declared from verified support.
+The desktop/backend connection uses the implemented local API. The backend API is runnable. The current API does not support changing a conversation's model, so desktop model information is read-only. No model selection depends on hardcoded model names. Provider model identifiers are mapped at the provider boundary, and model capability claims distinguish declared from verified support.
 
 ## Subsystems
 

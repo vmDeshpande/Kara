@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "npm run dev:desktop",
     "dev:backend": "npm run dev --workspace @kara/backend",
+    "start:backend": "npm run build --workspace @kara/backend && npm run start --workspace @kara/backend",
     "dev:desktop": "npm run dev --workspace @kara/desktop",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",

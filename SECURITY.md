@@ -26,6 +26,9 @@ The owner/maintainers should acknowledge the report privately, validate impact, 
 - SQLite files are not encrypted automatically. Protect database files and backups using appropriate operating-system access controls.
 - Memory credential screening rejects some credential-like inputs; it is input screening, not a guarantee that secrets cannot be stored.
 - Provider endpoints can be local or remote. Trust the configured endpoint, protect its credentials, and consider the network and TLS configuration appropriate to the deployment.
+- Native and browser screen capture require explicit user action. Native capture is additionally denied unless `KARA_SCREEN_CAPTURE_ENABLED=true`; screenshots remain untrusted visual context and are not persisted or logged.
+- Microphone recording requires explicit user action and is not always-listening. Browser recognition/synthesis providers vary in where processing occurs. Optional remote voice providers receive audio/text only through explicit configured endpoints.
+- Workflow steps use existing tool permissions and one-shot approvals. Scheduled execution cannot reuse approval for unrelated operations. Reminder/workflow records are persisted and need operating-system protection.
 - OpenAI-compatible API keys must be supplied through injected configuration or an environment variable. Never commit real credentials or include them in issue reports.
 - Dependencies, including native SQLite bindings, can contain vulnerabilities. Report a suspected dependency issue privately and include the affected package and lockfile context.
 

@@ -38,6 +38,7 @@ export const MemoryFilterSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(100)).optional(),
   state: z.enum(["active", "archived"]).optional(),
   limit: z.number().int().positive().max(500).default(100),
+  offset: z.number().int().nonnegative().max(10_000_000).default(0),
 }).strict();
 
 export const MemoryConfigurationSchema = z.object({

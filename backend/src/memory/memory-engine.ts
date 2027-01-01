@@ -14,7 +14,7 @@ export interface MemoryRepository {
 }
 
 export interface MemoryRetriever {
-  search(queryTokens: readonly string[], options: { readonly categories?: readonly MemoryCategory[]; readonly state: MemoryState; readonly tags?: readonly string[]; readonly limit: number }): Promise<readonly MemorySearchResult[]>;
+  search(queryTokens: readonly string[], options: { readonly categories?: readonly MemoryCategory[]; readonly state: MemoryState; readonly tags?: readonly string[]; readonly limit: number; readonly offset: number }): Promise<readonly MemorySearchResult[]>;
 }
 
 export interface MemoryCreationResult { readonly memory: Memory; readonly duplicate: boolean }
@@ -68,14 +68,14 @@ export class MemoryEngine {
     return (await this.repository.recentlyUpdated(bounded, state)).map(cloneMemory);
   }
 
-  async searchMemories(query: string, options: { readonly categories?: readonly MemoryCategory[]; readonly tags?: readonly string[]; readonly state?: MemoryState; readonly limit?: number } = {}): Promise<readonly MemorySearchResult[]> {
+  async searchMemories(query: string, options: { readonly categories?: readonly MemoryCategory[]; readonly tags?: readonly string[]; readonly state?: MemoryState; readonly limit?: number; readonly offset?: number } = {}): Promise<readonly MemorySearchResult[]> {
     if (typeof query !== "string") throw new InvalidConfigurationError("memory", "Memory search query must be text.");
     const tokens = normalizeSearchQuery(query);
     if (!tokens.length) return [];
-    const parsed = MemoryFilterSchema.safeParse({ categories: options.categories, tags: options.tags, state: options.state ?? "active", limit: options.limit ?? this.#configuration.defaultSearchLimit });
+    const parsed = MemoryFilterSchema.safeParse({ categories: options.categories, tags: options.tags, state: options.state ?? "active", limit: options.limit ?? this.#configuration.defaultSearchLimit, offset: options.offset ?? 0 });
     if (!parsed.success) throw new InvalidConfigurationError("memory", "Memory search filters are invalid.");
     const limit = validateLimit(parsed.data.limit, this.#configuration.maxSearchLimit);
-    return (await this.retriever.search(tokens, { ...(parsed.data.categories === undefined ? {} : { categories: parsed.data.categories }), ...(parsed.data.tags === undefined ? {} : { tags: parsed.data.tags }), state: parsed.data.state ?? "active", limit })).map(({ memory, relevance }) => ({ memory: cloneMemory(memory), relevance }));
+    return (await this.retriever.search(tokens, { ...(parsed.data.categories === undefined ? {} : { categories: parsed.data.categories }), ...(parsed.data.tags === undefined ? {} : { tags: parsed.data.tags }), state: parsed.data.state ?? "active", limit, offset: parsed.data.offset })).map(({ memory, relevance }) => ({ memory: cloneMemory(memory), relevance }));
   }
 }
 

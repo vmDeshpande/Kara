@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { z } from "zod";
 import { InferenceProviderError, OperationTimeoutError } from "../src/core/errors/index.js";
 import type { ModelMessage } from "../src/core/types/index.js";
 import { ConversationManager } from "../src/conversations/conversation-manager.js";
@@ -9,6 +10,10 @@ import { InMemoryConversationStore } from "../src/conversations/conversation-sto
 import { PersonaManager, type PersonaSnapshot } from "../src/persona/persona-manager.js";
 import type { OrchestrationRequest } from "../src/config/schemas/orchestration.schema.js";
 import type { OrchestrationResult, OrchestrationStreamEvent } from "../src/models/orchestration-engine.js";
+import { ToolRegistry } from "../src/tools/tool-registry.js";
+import { ToolExecutionRuntime } from "../src/tools/tool-execution-runtime.js";
+import { ToolCatalog } from "../src/tools/tool-catalog.js";
+import { createCalculatorTool } from "../src/tools/builtins.js";
 
 test("persona validates, updates administratively, tracks immutable revisions, and renders deterministically", () => {
   const persona = new PersonaManager(personaConfig());
@@ -195,6 +200,101 @@ test("incomplete orchestration stream becomes a failed turn with no assistant me
   assert.deepEqual((await fixture.manager.getMessages(conversation.id)).map((item) => item.role), ["user"]);
 });
 
+test("streaming tool calls accumulate fragmented deltas, persist ordered results, and continue to a final answer", async () => {
+  const fixture = await setup();
+  const registry = new ToolRegistry(); registry.register(createCalculatorTool());
+  const runtime = new ToolExecutionRuntime(registry);
+  const engine = new ConversationEngine(fixture.manager, fixture.persona, new ContextBuilder({ maxHistoryMessages: 20, maxContextCharacters: 10_000, historyTruncation: "recent" }), fixture.orchestrator, { requestTimeoutMs: 1000 }, () => new Date(), runtime, new ToolCatalog(registry));
+  const conversation = await fixture.manager.createConversation();
+  fixture.orchestrator.streamSequences = [
+    [
+      { type: "chunk", requestId: "t1", modelId: "model-a", chunk: { modelId: "model-a", content: "Working. ", done: false, toolCallDeltas: [{ index: 0, id: "call_", name: "calc", argumentsFragment: "{\"operation\":" }] } },
+      { type: "chunk", requestId: "t1", modelId: "model-a", chunk: { modelId: "model-a", content: "", done: true, toolCallDeltas: [{ index: 0, id: "1", name: "ulator", argumentsFragment: "\"add\",\"left\":4,\"right\":5}" }] } },
+      { type: "complete", result: { requestId: "t1", modelId: "model-a", providerId: "provider-a", routing: emptyRouting(), attemptCount: 1, completedAt: new Date() }, finishReason: "tool_calls" },
+    ],
+    [
+      { type: "chunk", requestId: "t2", modelId: "model-a", chunk: { modelId: "model-a", content: "The result is 9.", done: true } },
+      { type: "complete", result: { requestId: "t2", modelId: "model-a", providerId: "provider-a", routing: emptyRouting(), attemptCount: 1, completedAt: new Date() }, finishReason: "completed" },
+    ],
+  ];
+  const output: string[] = [];
+  for await (const event of engine.stream({ conversationId: conversation.id, content: "Add four and five." })) if (event.type === "chunk") output.push(event.chunk);
+  assert.deepEqual(output, ["Working. ", "The result is 9."]);
+  const messages = await fixture.manager.getMessages(conversation.id);
+  assert.deepEqual(messages.map((message) => message.role), ["user", "assistant", "tool", "assistant"]);
+  assert.equal(messages[1]?.toolCalls?.[0]?.id, "call_1");
+  assert.equal(messages[2]?.toolCallId, "call_1");
+  assert.equal(messages[2]?.content, JSON.stringify({ ok: true, data: { result: 9 } }));
+  assert.equal(messages[3]?.content, "The result is 9.");
+  assert.equal(fixture.orchestrator.requests[1]?.messages.at(-1)?.role, "tool");
+});
+
+test("streaming handles multiple calls and isolates one failed tool result", async () => {
+  const fixture = await setup();
+  const registry = new ToolRegistry(); registry.register(createCalculatorTool());
+  const runtime = new ToolExecutionRuntime(registry);
+  const engine = new ConversationEngine(fixture.manager, fixture.persona, new ContextBuilder({ maxHistoryMessages: 20, maxContextCharacters: 10_000, historyTruncation: "recent" }), fixture.orchestrator, { requestTimeoutMs: 1000 }, () => new Date(), runtime, new ToolCatalog(registry));
+  const conversation = await fixture.manager.createConversation();
+  fixture.orchestrator.streamSequences = [
+    [
+      { type: "chunk", requestId: "multi", modelId: "model-a", chunk: { modelId: "model-a", content: "", done: true, toolCalls: [
+        { id: "known_1", name: "calculator", arguments: { operation: "add", left: 2, right: 3 } },
+        { id: "unknown_1", name: "not_registered", arguments: {} },
+      ] } },
+      { type: "complete", result: { requestId: "multi", modelId: "model-a", providerId: "provider-a", routing: emptyRouting(), attemptCount: 1, completedAt: new Date() }, finishReason: "tool_calls" },
+    ],
+    [
+      { type: "chunk", requestId: "final", modelId: "model-a", chunk: { modelId: "model-a", content: "Finished with one tool failure.", done: true } },
+      { type: "complete", result: { requestId: "final", modelId: "model-a", providerId: "provider-a", routing: emptyRouting(), attemptCount: 1, completedAt: new Date() }, finishReason: "completed" },
+    ],
+  ];
+  for await (const _event of engine.stream({ conversationId: conversation.id, content: "Do both." })) { /* consume */ }
+  const messages = await fixture.manager.getMessages(conversation.id);
+  const tools = messages.filter((message) => message.role === "tool");
+  assert.equal(tools.length, 2);
+  assert.equal(tools[0]?.content, JSON.stringify({ ok: true, data: { result: 5 } }));
+  assert.equal(tools[1]?.content.includes("UNKNOWN_TOOL"), true);
+  assert.deepEqual(tools.map((message) => message.toolCallId), ["known_1", "unknown_1"]);
+});
+
+test("malformed streamed arguments fail before invoking tool code", async () => {
+  const fixture = await setup(); let runs = 0;
+  const registry = new ToolRegistry();
+  registry.register({ id: "test.stream", name: "stream_tool", description: "Stream test", inputSchema: z.object({ value: z.string() }).strict(), requiredPermissions: [], async execute() { runs += 1; return { ok: true, data: {} }; } });
+  const runtime = new ToolExecutionRuntime(registry);
+  const engine = new ConversationEngine(fixture.manager, fixture.persona, new ContextBuilder({ maxHistoryMessages: 20, maxContextCharacters: 10_000, historyTruncation: "recent" }), fixture.orchestrator, { requestTimeoutMs: 1000 }, () => new Date(), runtime, new ToolCatalog(registry));
+  const conversation = await fixture.manager.createConversation();
+  fixture.orchestrator.streamSequences = [[
+    { type: "chunk", requestId: "bad", modelId: "model-a", chunk: { modelId: "model-a", content: "", done: true, toolCallDeltas: [{ index: 0, id: "bad_1", name: "stream_tool", argumentsFragment: "{broken" }] } },
+    { type: "complete", result: { requestId: "bad", modelId: "model-a", providerId: "provider-a", routing: emptyRouting(), attemptCount: 1, completedAt: new Date() }, finishReason: "tool_calls" },
+  ]];
+  const events = [];
+  for await (const event of engine.stream({ conversationId: conversation.id, content: "run" })) events.push(event.type);
+  assert.deepEqual(events, ["error"]);
+  assert.equal(runs, 0);
+  assert.equal((await fixture.manager.listTurns(conversation.id))[0]?.status, "failed");
+  assert.deepEqual((await fixture.manager.getMessages(conversation.id)).map((message) => message.role), ["user"]);
+});
+
+test("streaming tool-call iterations stop at the configured bound", async () => {
+  const fixture = await setup(); const registry = new ToolRegistry(); registry.register(createCalculatorTool());
+  const runtime = new ToolExecutionRuntime(registry);
+  const engine = new ConversationEngine(fixture.manager, fixture.persona, new ContextBuilder({ maxHistoryMessages: 20, maxContextCharacters: 10_000, historyTruncation: "recent" }), fixture.orchestrator, { requestTimeoutMs: 1000, maxToolCallIterations: 1 }, () => new Date(), runtime, new ToolCatalog(registry));
+  const conversation = await fixture.manager.createConversation();
+  const call = { id: "iter_call", name: "calculator", arguments: { operation: "add", left: 1, right: 1 } };
+  const streamResponse = (id: string): OrchestrationStreamEvent[] => [
+    { type: "chunk", requestId: id, modelId: "model-a", chunk: { modelId: "model-a", content: "", done: true, toolCalls: [call] } },
+    { type: "complete", result: { requestId: id, modelId: "model-a", providerId: "provider-a", routing: emptyRouting(), attemptCount: 1, completedAt: new Date() }, finishReason: "tool_calls" },
+  ];
+  fixture.orchestrator.streamSequences = [streamResponse("one"), streamResponse("two")];
+  const events = [];
+  for await (const event of engine.stream({ conversationId: conversation.id, content: "loop" })) events.push(event.type);
+  assert.equal(events.at(-1), "error");
+  assert.equal(events.filter((type) => type === "tool_call_started").length, 1);
+  assert.equal(fixture.orchestrator.requests.length, 2);
+  assert.equal((await fixture.manager.listTurns(conversation.id))[0]?.status, "failed");
+});
+
 test("typed conversation events isolate listener errors and do not include message content", async () => {
   const fixture = await setup();
   const conversation = await fixture.manager.createConversation();
@@ -238,6 +338,7 @@ class MockOrchestrator implements ConversationOrchestrator {
   readonly requests: OrchestrationRequest[] = [];
   readonly responses: OrchestrationResult[] = [];
   streamEvents: OrchestrationStreamEvent[] = [];
+  streamSequences: OrchestrationStreamEvent[][] = [];
   failure: Error | undefined;
   blockStreamAfterChunk = false;
   streamAborted = false;
@@ -253,10 +354,10 @@ class MockOrchestrator implements ConversationOrchestrator {
     try {
       this.requests.push(request);
       if (this.failure) { yield { type: "error", requestId: request.requestId ?? "", error: this.failure as never }; return; }
-      const events = this.streamEvents.length ? this.streamEvents : [
+      const events = this.streamSequences.shift() ?? (this.streamEvents.length ? this.streamEvents : [
         { type: "chunk" as const, requestId: request.requestId ?? "", modelId: "model-a", chunk: { modelId: "model-a", content: "chunk", done: true } },
         { type: "complete" as const, result: result("model-a", "provider-a", "chunk"), finishReason: "completed" as const },
-      ];
+      ]);
       for (const event of events) {
         yield event;
         if (this.blockStreamAfterChunk && event.type === "chunk") {

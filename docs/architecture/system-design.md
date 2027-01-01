@@ -40,7 +40,7 @@ Manifest discovery reads and validates metadata without importing JavaScript. Th
 - No Arcon-related cognitive, pattern-learning, or personality-development systems.
 - No automatic capability inference from model names.
 - No automatic conversion of all messages into memory.
-- No tool execution, vision/screen capture, or voice implementation.
+- Tool execution, vision/screen-observation, push-to-talk voice, reminders, and bounded workflows are implemented; wake-word/always-listening and autonomous computer control are not.
 - No claims of local encryption, process isolation, or complete offline operation.
 
 See [limitations](../reference/limitations.md) for the current product boundary.

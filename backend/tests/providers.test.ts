@@ -73,7 +73,7 @@ test("Ollama non-streaming generation forwards messages and options", async () =
   }));
   const response = await provider.generate({
     modelId: "model-from-request",
-    messages: [{ role: "system", content: "Be concise." }, { role: "user", content: "Hi" }],
+    messages: [{ role: "system", content: "Be concise." }, { role: "user", content: "Hi", images: [{ mediaType: "image/jpeg", data: "/9j/2Q==", width: 2, height: 2 }] }],
     temperature: 0.25,
     maxOutputTokens: 64,
   });
@@ -81,6 +81,7 @@ test("Ollama non-streaming generation forwards messages and options", async () =
   assert.deepEqual(response.usage, { inputTokens: 3, outputTokens: 2 });
   assert.equal(sentBody?.stream, false);
   assert.deepEqual(sentBody?.options, { temperature: 0.25, num_predict: 64 });
+  assert.deepEqual((sentBody?.messages as Array<{ images?: string[] }>)[1]?.images, ["/9j/2Q=="]);
 });
 
 test("Ollama streaming yields chunks incrementally and completes on the terminal line", async () => {
@@ -139,10 +140,11 @@ test("Ollama connection failures are structured", async () => {
 
 test("OpenAI-compatible provider lists models and creates chat completions", async () => {
   const urls: string[] = [];
+  let sentBody: Record<string, unknown> | undefined;
   const provider = new OpenAICompatibleProvider(compatibleConfig, fetchStub((url, init) => {
     urls.push(url.toString());
     if (url.pathname.endsWith("/models")) return jsonResponse({ data: [{ id: "available-at-runtime" }] });
-    const sent = JSON.parse(String(init.body)) as Record<string, unknown>;
+    const sent = JSON.parse(String(init.body)) as Record<string, unknown>; sentBody = sent;
     assert.equal(sent.stream, false);
     return jsonResponse({
       model: "available-at-runtime",
@@ -154,12 +156,14 @@ test("OpenAI-compatible provider lists models and creates chat completions", asy
   assert.equal(models[0]?.providerModelId, "available-at-runtime");
   const response = await provider.generate({
     modelId: "available-at-runtime",
-    messages: [{ role: "tool", toolCallId: "call-1", content: "done", name: "echo" }],
+    messages: [{ role: "user", content: "Describe", images: [{ mediaType: "image/jpeg", data: "/9j/2Q==", width: 2, height: 2 }] }],
   });
   assert.equal(response.content, "Hello");
   assert.deepEqual(response.usage, { inputTokens: 5, outputTokens: 2 });
   assert.equal(urls[0], "https://inference.example/v1/models");
   assert.equal(urls[1], "https://inference.example/v1/chat/completions");
+  const serializedMessages = sentBody?.messages as Array<{ content: unknown }>;
+  assert.deepEqual(serializedMessages[0]?.content, [{ type: "text", text: "Describe" }, { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/2Q==" } }]);
 });
 
 test("OpenAI-compatible SSE streaming yields incremental content and tool-call deltas", async () => {

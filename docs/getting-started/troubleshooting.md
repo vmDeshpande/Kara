@@ -8,13 +8,13 @@ The package has a Node native addon. First ensure the Node.js version is support
 
 Use the repository lockfile and the npm version shipped with the supported Node setup. Do not edit lockfile state in CI or replace `npm ci` with an unreviewed install workaround. If dependencies intentionally change, update `package-lock.json` with npm and include it in the change.
 
-## Desktop starts but has no chat UI
+## Desktop cannot connect to backend
 
-That is the current implementation: `apps/desktop/src/main.tsx` renders an empty shell. REST/WebSocket integration and user-facing conversation flows remain planned.
+Check the backend is running on the URL configured by `VITE_KARA_API_URL` (default `http://127.0.0.1:4318`) and that the Vite origin is included in `KARA_CORS_ORIGINS`. The desktop uses REST and WebSocket protocol v1; it does not automatically resend an interrupted response.
 
-## Backend dev command exits or shows no server
+## Backend does not start
 
-`backend/src/index.ts` exports modules only. `npm run dev:backend` is a watcher, not a listening server. There is no `BACKEND_PORT` consumer yet.
+Run `npm run dev:backend` for the local server or `npm run start:backend` to build and start it. The default listener is `127.0.0.1:4318`. Configuration errors intentionally avoid echoing JSON values or secrets; inspect the variable names and schemas in `docs/development/configuration-reference.md`.
 
 ## Provider cannot list models
 

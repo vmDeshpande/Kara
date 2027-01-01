@@ -78,9 +78,10 @@ export class SQLiteMemoryRepository implements MemoryRepository, MemoryRetriever
       if (filter.category) conditions.push(eq(memories.category, filter.category));
       if (filter.categories?.length) conditions.push(inArray(memories.category, [...filter.categories]));
       if (filter.state) conditions.push(eq(memories.state, filter.state));
-      const rows = this.database.orm.select().from(memories).where(conditions.length ? and(...conditions) : undefined).orderBy(desc(memories.updatedAt), memories.id).all();
       const tagFilter = filter.tags?.map((tag) => tag.toLocaleLowerCase()) ?? [];
-      return rows.map(mapMemory).filter((memory) => tagFilter.every((tag) => memory.tags.some((candidate) => candidate.toLocaleLowerCase() === tag))).slice(0, filter.limit);
+      const query = this.database.orm.select().from(memories).where(conditions.length ? and(...conditions) : undefined).orderBy(desc(memories.updatedAt), memories.id);
+      if (tagFilter.length === 0) return query.limit(filter.limit).offset(filter.offset).all().map(mapMemory);
+      return query.all().map(mapMemory).filter((memory) => tagFilter.every((tag) => memory.tags.some((candidate) => candidate.toLocaleLowerCase() === tag))).slice(filter.offset, filter.offset + filter.limit);
     });
   }
 
@@ -88,7 +89,7 @@ export class SQLiteMemoryRepository implements MemoryRepository, MemoryRetriever
     return guard("list recent memories", () => this.database.orm.select().from(memories).where(eq(memories.state, state)).orderBy(desc(memories.updatedAt), memories.id).limit(limit).all().map(mapMemory));
   }
 
-  async search(tokens: readonly string[], options: { readonly categories?: readonly MemoryCategory[]; readonly state: MemoryState; readonly tags?: readonly string[]; readonly limit: number }): Promise<readonly MemorySearchResult[]> {
+  async search(tokens: readonly string[], options: { readonly categories?: readonly MemoryCategory[]; readonly state: MemoryState; readonly tags?: readonly string[]; readonly limit: number; readonly offset: number }): Promise<readonly MemorySearchResult[]> {
     if (!tokens.length) return [];
     return guard("search memories", () => {
       const match = tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" AND ");
@@ -103,8 +104,8 @@ export class SQLiteMemoryRepository implements MemoryRepository, MemoryRetriever
           WHERE NOT EXISTS (SELECT 1 FROM json_each(m.tags) AS stored_tag WHERE lower(stored_tag.value) = lower(requested_tag.value))
         )
         ORDER BY rank ASC, m.importance DESC, m.updated_at DESC
-        LIMIT ?
-      `).all(match, options.state, ...(categories ?? []), JSON.stringify(options.tags ?? []), options.limit) as Array<Record<string, unknown> & { rank: number }>;
+        LIMIT ? OFFSET ?
+      `).all(match, options.state, ...(categories ?? []), JSON.stringify(options.tags ?? []), options.limit, options.offset) as Array<Record<string, unknown> & { rank: number }>;
       return rows.map((row) => {
         const memory = mapRawMemory(row);
         const relevance = 1 / (1 + Math.abs(row.rank));
