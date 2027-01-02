@@ -1,6 +1,6 @@
 export { ConversationManager } from "./conversation-manager.js";
 export type { AddConversationMessage, BeginTurnResult, FinalizeTurnResult } from "./conversation-manager.js";
-export { ConversationEngine } from "./conversation-engine.js";
+export { AgentExecutionEngine } from "./agent-execution-engine.js";
 export type { ConversationOrchestrator, ConversationStreamEvent, ConversationTurnRequest, ConversationTurnResult } from "./conversation-engine.js";
 export { ContextBuilder } from "./context-builder.js";
 export type { ContextBuildInput, ContextBuildResult, ContextBuilderOptions, ContextSupplementProvider } from "./context-builder.js";

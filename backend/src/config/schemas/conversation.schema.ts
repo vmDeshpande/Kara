@@ -20,8 +20,10 @@ export const ConversationConfigurationSchema = z.object({
     historyTruncation: z.enum(["recent"]).default("recent"),
   }).strict().default({ maxHistoryMessages: 40, maxContextCharacters: 32_000, historyTruncation: "recent" }),
   requestTimeoutMs: z.number().int().positive().max(600_000).default(120_000),
-  maxToolCallsPerTurn: z.number().int().min(1).max(32).default(8),
-  maxToolCallIterations: z.number().int().min(1).max(4).default(2),
+  maxToolCallsPerTurn: z.number().int().min(1).max(200).default(30),
+  maxToolCallIterations: z.number().int().min(1).max(64).default(12),
+  maxAgentDurationMs: z.number().int().min(1_000).max(600_000).default(300_000),
+  maxConsecutiveFailures: z.number().int().min(1).max(10).default(3),
 }).strict();
 
 export const ConversationCreateSchema = z.object({

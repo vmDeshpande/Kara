@@ -295,6 +295,67 @@ test("streaming tool-call iterations stop at the configured bound", async () => 
   assert.equal((await fixture.manager.listTurns(conversation.id))[0]?.status, "failed");
 });
 
+test("tool result images attach for vision models and are text-only without vision", async () => {
+  const image = {
+    mediaType: "image/png" as const,
+    data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 1, 0, 0, 0, 1]).toString("base64"),
+    width: 2,
+    height: 2,
+  };
+  const toolCall = { id: "img_1", name: "image_tool", arguments: {} };
+  const toolResult = (modelId: string, content: string, calls: typeof toolCall[] = []): OrchestrationResult => ({
+    requestId: modelId,
+    modelId,
+    providerId: "provider-a",
+    response: { modelId, content, toolCalls: calls, finishReason: calls.length ? "tool_calls" : "completed" },
+    routing: emptyRouting(),
+    attemptCount: 1,
+    completedAt: new Date(),
+  });
+
+  for (const supportsVision of [true, false]) {
+    const fixture = await setup();
+    const registry = new ToolRegistry();
+    registry.register({
+      id: "test.image",
+      name: "image_tool",
+      description: "Return a test image",
+      inputSchema: z.object({}).strict(),
+      requiredPermissions: [],
+      async execute() {
+        return { ok: true as const, data: { images: [image] } };
+      },
+    });
+    const runtime = new ToolExecutionRuntime(registry);
+    const engine = new ConversationEngine(
+      fixture.manager,
+      fixture.persona,
+      new ContextBuilder({ maxHistoryMessages: 20, maxContextCharacters: 10_000, historyTruncation: "recent" }),
+      fixture.orchestrator,
+      { requestTimeoutMs: 1000 },
+      () => new Date(),
+      runtime,
+      new ToolCatalog(registry),
+      undefined,
+      { supportsVision: () => supportsVision },
+    );
+    const conversation = await fixture.manager.createConversation();
+    fixture.orchestrator.responses.push(toolResult("model-a", "", [toolCall]), toolResult("model-a", "done"));
+    await engine.sendMessage({ conversationId: conversation.id, content: "look" });
+    const requests = fixture.orchestrator.requests;
+    assert.equal(requests.length, supportsVision ? 2 : 3);
+    const toolMessage = requests.at(-1)?.messages.find((item) => item.role === "tool");
+    assert.equal(toolMessage?.content.includes("[Image result omitted"), supportsVision ? false : true);
+    assert.equal(toolMessage?.images?.length ?? 0, supportsVision ? 1 : 0);
+
+    const history = await fixture.manager.getMessages(conversation.id);
+    const persistedTool = history.find((item) => item.role === "tool");
+    assert.equal(persistedTool?.content.includes("[Image result omitted"), false);
+    assert.equal(persistedTool?.content.includes(image.data), false);
+    assert.equal(persistedTool?.metadata.imageCount, 1);
+  }
+});
+
 test("typed conversation events isolate listener errors and do not include message content", async () => {
   const fixture = await setup();
   const conversation = await fixture.manager.createConversation();

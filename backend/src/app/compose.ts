@@ -16,6 +16,7 @@ import { OllamaProvider } from "../providers/ollama/ollama-provider.js";
 import { OpenAICompatibleProvider } from "../providers/openai-compatible/openai-compatible-provider.js";
 import { ProviderRegistry } from "../providers/provider-registry.js";
 import { PersonaManager } from "../persona/persona-manager.js";
+import { PuppeteerBrowserService } from "../tools/browser/puppeteer-browser-service.js";
 import { createBuiltinToolRegistry } from "../tools/builtins.js";
 import { ToolApprovalManager } from "../tools/approval.js";
 import { ToolExecutionRuntime } from "../tools/tool-execution-runtime.js";
@@ -41,6 +42,8 @@ export function composeBackendServices(config: BackendApplicationConfig, depende
     const conversations = new ConversationManager(persona, new SQLiteConversationStore(database), {
       maxToolCallsPerTurn: config.conversation.maxToolCallsPerTurn,
       maxToolCallIterations: config.conversation.maxToolCallIterations,
+      maxAgentDurationMs: config.conversation.maxAgentDurationMs,
+      maxConsecutiveFailures: config.conversation.maxConsecutiveFailures,
     });
     const memoryRepository = new SQLiteMemoryRepository(database);
     const memory = new MemoryEngine(memoryRepository, memoryRepository);
@@ -76,7 +79,19 @@ export function composeBackendServices(config: BackendApplicationConfig, depende
     const router = new ModelRouter(models, providers, scheduler);
     const activeModels = new ActiveModelManager(database, models, providers, scheduler);
     const orchestration = dependencies.orchestrator ?? new OrchestrationEngine(models, providers, scheduler, router);
-    const tools = createBuiltinToolRegistry();
+    const screenCapture = new ScreenCaptureService(new WindowsScreenCaptureProvider(), {
+      enabled: config.screenCaptureEnabled,
+      maxConcurrent: config.screenCaptureMaxConcurrent,
+    });
+    const browserService = new PuppeteerBrowserService();
+    const tools = createBuiltinToolRegistry({
+      allowedRoots: process.env.KARA_FILESYSTEM_ALLOWED_ROOTS?.split(/[,;]/).map((root) => root.trim()).filter(Boolean) ?? [],
+      screenCapture: {
+        enumerateDisplays: () => screenCapture.enumerateDisplays(),
+        capture: (request) => screenCapture.capture(request),
+      },
+      browserService,
+    });
     const approvals = new ToolApprovalManager();
     const permissionPolicy = new AllowlistedPluginPermissionPolicy(new Map(Object.entries(config.toolPermissionAllowlist).map(([toolId, permissions]) => [toolId, new Set(permissions)])));
     const toolRuntime = new ToolExecutionRuntime(tools, { approvalProvider: approvals, permissionPolicy, requireApproval: (tool) => tool.requiredPermissions.length > 0 });
@@ -85,10 +100,13 @@ export function composeBackendServices(config: BackendApplicationConfig, depende
     const conversationEngine = new ConversationEngine(conversations, persona, contextBuilder, orchestration, {
       maxToolCallsPerTurn: config.conversation.maxToolCallsPerTurn,
       maxToolCallIterations: config.conversation.maxToolCallIterations,
-    }, undefined, toolRuntime, new ToolCatalog(tools), activeModelProvider);
-    const screenCapture = new ScreenCaptureService(new WindowsScreenCaptureProvider(), {
-      enabled: config.screenCaptureEnabled,
-      maxConcurrent: config.screenCaptureMaxConcurrent,
+      maxAgentDurationMs: config.conversation.maxAgentDurationMs,
+      maxConsecutiveFailures: config.conversation.maxConsecutiveFailures,
+    }, undefined, toolRuntime, new ToolCatalog(tools), activeModelProvider, {
+      supportsVision: (modelId) => {
+        const model = models.get(modelId);
+        return model !== undefined && (model.capabilities.includes("vision") || model.imageInput === true);
+      },
     });
     const voiceProviders = new VoiceProviderRegistry();
     for (const definition of config.voiceProviders) {
@@ -117,6 +135,6 @@ export function composeBackendServices(config: BackendApplicationConfig, depende
     const workflows = new WorkflowEngine(database, toolRuntime, { maxConcurrent: config.workflows.maxConcurrent, tickMs: config.workflows.tickMs, maxOutputCharacters: config.workflows.maxOutputCharacters });
     workflows.start();
     const authoring = new WorkflowAuthoringService(database, tools, toolRuntime, workflows.store);
-    return { database, persona, conversations, conversationEngine, providers, models, scheduler, tools, toolRuntime, approvals, memory, screenCapture, voiceProviders, voice, workflows, authoring, activeModels };
+    return { database, persona, conversations, conversationEngine, providers, models, scheduler, tools, toolRuntime, approvals, memory, screenCapture, browserService, voiceProviders, voice, workflows, authoring, activeModels };
   } catch (error) { database.close(); throw error; }
 }

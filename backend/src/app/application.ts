@@ -54,6 +54,7 @@ export class BackendApplication {
     const failures: Error[] = [];
     try { this.services.workflows.stop(); } catch { failures.push(new Error("Workflow scheduler shutdown failed.")); }
     try { await this.services.voiceProviders.dispose(); } catch { failures.push(new Error("Voice provider cleanup failed.")); }
+    try { await this.services.browserService.dispose(); } catch { failures.push(new Error("Browser cleanup failed.")); }
     try { await this.services.scheduler.shutdown(); } catch { failures.push(new Error("Model scheduler shutdown failed.")); }
     for (const provider of this.services.providers.list()) {
       try { await this.services.providers.unregister(provider.id); }

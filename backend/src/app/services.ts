@@ -10,6 +10,7 @@ import type { ToolExecutionRuntime } from "../tools/tool-execution-runtime.js";
 import type { ToolRegistry } from "../tools/tool-registry.js";
 import type { KaraDatabase } from "../database/database.js";
 import type { ScreenCaptureService } from "../observation/screen-capture-service.js";
+import type { BrowserService } from "../tools/browser/types.js";
 import type { VoiceProviderRegistry } from "../voice/voice-provider-registry.js";
 import type { VoiceSessionManager } from "../voice/voice-session-manager.js";
 import type { WorkflowEngine } from "../workflows/workflow-engine.js";
@@ -29,6 +30,7 @@ export interface BackendServices {
   readonly approvals: ToolApprovalManager;
   readonly memory: MemoryEngine;
   readonly screenCapture: ScreenCaptureService;
+  readonly browserService: BrowserService;
   readonly voiceProviders: VoiceProviderRegistry;
   readonly voice: VoiceSessionManager;
   readonly workflows: WorkflowEngine;

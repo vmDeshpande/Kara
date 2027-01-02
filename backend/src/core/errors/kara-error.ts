@@ -33,7 +33,10 @@ export type KaraErrorCode =
   | "VOICE_PROVIDER_UNAVAILABLE"
   | "VOICE_AUDIO_LIMIT"
   | "VOICE_UNSUPPORTED_FORMAT"
-  | "VOICE_INVALID_REQUEST";
+  | "VOICE_INVALID_REQUEST"
+  | "BUDGET_EXHAUSTED"
+  | "LOOP_DETECTED"
+  | "CONSECUTIVE_FAILURES";
 
 export interface KaraErrorContext {
   readonly component?: string;
